@@ -1,0 +1,1056 @@
+#include "ui_text.h"
+#include <globals.h>
+
+#include "display.h"
+#include "esp_ota_ops.h"
+#include "idf/idf_wifi.h"
+#include "idf/launcher_platform.h"
+#include "nvs_flash.h"
+#if BOOT_LOGIC_ON_NVS
+#include "nvs.h"
+#include "nvs_helpers.h"
+#endif
+#include <SD.h>
+#include <SPIFFS.h>
+
+#include "builtin_apps.h"
+#include "powerSave.h"
+#include "ram_profile.h"
+#include "utils.h"
+#include "webInterface.h"
+#include <functional>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#ifdef USE_CARDKB2
+#include <cardkb2.h>
+#endif
+
+#if defined(SET_LOOP_TASK_STACK_SIZE)
+SET_LOOP_TASK_STACK_SIZE(16384)
+#endif
+
+// Public Globals
+#ifdef USE_M5GFX
+uint16_t FGCOLOR = BLACK;
+uint16_t ALCOLOR = BLACK;
+uint16_t BGCOLOR = WHITE;
+#elif defined(STICKY_MONOCHROME)
+uint16_t FGCOLOR = BLACK;
+uint16_t ALCOLOR = BLACK;
+uint16_t BGCOLOR = WHITE;
+#elif E_PAPER_DISPLAY
+uint16_t FGCOLOR = BLACK;
+uint16_t ALCOLOR = 0x8888;
+uint16_t BGCOLOR = WHITE;
+#else
+uint16_t FGCOLOR = GREEN;
+uint16_t ALCOLOR = RED;
+uint16_t BGCOLOR = BLACK;
+#endif
+uint16_t odd_color = 0x30c5;
+uint16_t even_color = 0x32e5;
+uint16_t WALLCOLOR = BGCOLOR;
+bool wallSyncTheme = true;
+bool animBg = true;
+int8_t _miso = SDCARD_MISO;
+int8_t _mosi = SDCARD_MOSI;
+int8_t _sck = SDCARD_SCK;
+int8_t _cs = SDCARD_CS;
+uint8_t _fp = FP;
+uint8_t _fm = FM;
+uint8_t _fg = FG;
+// Navigation Variables
+long LongPressTmp = 0;
+volatile bool LongPress = false;
+volatile bool NextPress = false;
+volatile bool PrevPress = false;
+volatile bool UpPress = false;
+volatile bool DownPress = false;
+volatile bool SelPress = false;
+volatile bool EscPress = false;
+volatile bool webEscPress = false;
+volatile bool AnyKeyPress = false;
+LTouchPoint touchPoint;
+keyStroke KeyStroke;
+
+#if defined(HAS_TOUCH) && !defined(HAS_TOUCH_NO_BORDER)
+volatile uint16_t tftHeight = TFT_WIDTH - (_fm * LH + 4);
+#else
+volatile uint16_t tftHeight = TFT_WIDTH;
+#endif
+volatile uint16_t tftWidth = TFT_HEIGHT;
+TaskHandle_t xHandle;
+// Defined in mykeyboard.cpp; declared here because this task is compiled before that header
+// is included below.
+void launcherInputLockInit();
+void launcherInputLock();
+void launcherInputUnlock();
+
+void __attribute__((weak)) taskInputHandler(void *parameter) {
+    auto timer = launcherMillis();
+#ifdef E_PAPER_DISPLAY
+    unsigned long raisedAt = 0;
+#endif
+    while (true) {
+        checkPowerSaveTime();
+        if (webControlCommand != 0 || !AnyKeyPress || launcherMillis() - timer > 75) {
+            // Held across the whole update so _getKeyPress() can never observe (or copy) a
+            // half-written KeyStroke. It replaces the old vTaskSuspend() scheme, which could
+            // freeze this task inside the allocator and deadlock loopTask - see mykeyboard.h.
+            launcherInputLock();
+#ifdef E_PAPER_DISPLAY
+            // Keep button flags the UI has not consumed yet instead of wiping them every
+            // cycle, so a tap landing while loopTask is blocked in a panel refresh is still
+            // there when it returns. Judged on the flags themselves, not AnyKeyPress: check()
+            // drops AnyKeyPress on the first flag it consumes, and the rest must survive that.
+            // Not while LongPress is set: display.cpp, mykeyboard.cpp and launcherSelectHeld()
+            // poll the raw flags and need them to drop on release. Touch and keystrokes are
+            // still cleared each cycle, their readers rely on it. Bounded at 1500 ms so an
+            // event nobody reads cannot ghost into a later screen. E-paper only: that is where
+            // a redraw outlasts the 75 ms poll.
+            const bool pending = !LongPress &&
+                                 (NextPress || PrevPress || UpPress || DownPress || SelPress || EscPress) &&
+                                 launcherMillis() - raisedAt < 1500;
+            if (pending) {
+                touchPoint.Clear();
+                KeyStroke.Clear();
+            } else {
+                resetGlobals();
+            }
+            const bool hadNext = NextPress, hadPrev = PrevPress, hadUp = UpPress, hadDown = DownPress,
+                       hadSel = SelPress, hadEsc = EscPress;
+#else
+            resetGlobals();
+#endif
+            InputHandler();
+#ifdef USE_CARDKB2
+            cardkb2_poll();
+#endif
+            const int commandFromWeb = webControlCommand;
+            if (commandFromWeb != 0) {
+                webControlCommand = 0;
+                if (commandFromWeb == 1) UpPress = true;
+                else if (commandFromWeb == 2) DownPress = true;
+                else if (commandFromWeb == 3) PrevPress = true;
+                else if (commandFromWeb == 4) NextPress = true;
+                else if (commandFromWeb == 5) SelPress = true;
+                else if (commandFromWeb == 6) {
+                    EscPress = true;
+                    webEscPress = true;
+                }
+                AnyKeyPress = true;
+                wakeUpScreen();
+            }
+#ifdef E_PAPER_DISPLAY
+            if (pending) {
+                // Only one unread event at a time. The flags carry no order, so a second press
+                // stacked on an unread one would be applied in whatever order the UI polls them
+                // (move-then-confirm when the user did confirm-then-move). Drop what this poll
+                // newly raised, as every poll did before retention; a flag the handler cleared
+                // stays cleared so a press check() consumed meanwhile is never put back.
+                if (!hadNext) NextPress = false;
+                if (!hadPrev) PrevPress = false;
+                if (!hadUp) UpPress = false;
+                if (!hadDown) DownPress = false;
+                if (!hadSel) SelPress = false;
+                if (!hadEsc) EscPress = false;
+            } else if (NextPress || PrevPress || UpPress || DownPress || SelPress || EscPress) {
+                raisedAt = launcherMillis();
+            }
+#endif
+            launcherInputUnlock();
+            timer = launcherMillis();
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
+// More 2nd grade global Variables
+int dimmerSet = 20;
+unsigned long previousMillis;
+bool isSleeping;
+bool isScreenOff;
+bool dev_mode = false;
+int bright = 100;
+bool dimmer = false;
+int prog_handler; // 0 - Flash, 1 - SPIFFS
+int currentIndex;
+int rotation = ROTATION + ROT_OFFSET;
+bool sdcardMounted;
+bool onlyBins;
+bool bootToApp = true;
+uint8_t bootTimer = 4;
+bool DDLB = false;
+int LauncherOnKey = -1;
+bool LauncherKeyLvl = false;
+bool noDotFiles;
+bool autoBackup = true;
+bool returnToMenu;
+bool update;
+bool askSpiffs;
+bool autoConnect = true;
+
+// bool command;
+size_t file_size;
+String ota_tag = OTA_TAG;
+String device_name = DEVICE_NAME;
+String ssid;
+String pwd;
+String wui_usr = "admin";
+String wui_pwd = "launcher";
+bool launcherPasswordLock = false;
+String dwn_path = "/downloads/";
+String lastInstalledApp = "";
+uint16_t total_firmware = 0;
+uint8_t current_page = 1;
+uint8_t num_pages = 0;
+JsonDocument doc(launcherJsonAllocator());
+JsonArray favorite;
+JsonDocument settings;
+std::vector<Option> options;
+
+#include "app_registry.h"
+#include "massStorage.h"
+#include "mykeyboard.h"
+#include "onlineLauncher.h"
+#include "partitioner.h"
+#include "sd_functions.h"
+#include "serial_console.h"
+#include "settings.h"
+#include "webInterface.h"
+
+/*********************************************************************
+**  Function: _setup_gpio()
+**  Sets up a weak (empty) function to be replaced by /ports/* /interface.h
+*********************************************************************/
+void _setup_gpio() __attribute__((weak));
+void _setup_gpio() {}
+
+/*********************************************************************
+**  Function: _post_setup_gpio()
+**  Sets up a weak (empty) function to be replaced by /ports/* /interface.h
+*********************************************************************/
+void _post_setup_gpio() __attribute__((weak));
+void _post_setup_gpio() {}
+
+/*********************************************************************
+**  Function: _late_setup_gpio()
+**  Sets up a weak (empty) function to be replaced by /ports/* /interface.h
+*********************************************************************/
+void _late_setup_gpio() __attribute__((weak));
+void _late_setup_gpio() {}
+
+/*********************************************************************
+**  Function: setup
+**  Where the devices are started and variables set
+*********************************************************************/
+void setup() {
+    Serial.setRxBufferSize(8192);
+    Serial.begin(115200);
+#if ARDUINO_USB_CDC_ON_BOOT
+    Serial.setTxTimeoutMs(0);
+#endif
+    RAM_LOG("setup-start");
+    nvs_flash_init();
+    launcherPartitionInitDefaultSizes();
+    ensureM5StackUiFlowNVSDefaults();
+    RAM_LOG("after-nvs-partition-defaults");
+
+#if BOOT_LOGIC_ON_NVS
+    bool init = false;
+    {
+        lnvs::Handle nvsHandle("launcher", true);
+        if (!lnvs::getBool(nvsHandle.raw(), "init", init)) {
+            lnvs::setBool(nvsHandle.raw(), "init", false);
+            nvsHandle.commit();
+            init = false;
+        }
+        if (init) { // restart com eeprom em 1
+            lnvs::setBool(nvsHandle.raw(), "init", false);
+            nvsHandle.commit();
+        } else {
+            lnvs::setBool(nvsHandle.raw(), "init", true);
+            nvsHandle.commit();
+        }
+    }
+    if (init) ESP.restart();
+
+#endif
+
+// Setup GPIOs and stuff
+#if defined(HEADLESS)
+#if LED > 0
+    launcherGpioOutput(LED);        // Set pin to recognize if launcher is starting or connecting
+    launcherGpioWrite(LED, LED_ON); // keeps on until exit
+#endif
+#endif
+
+    RAM_LOG("before-setup-gpio");
+    _setup_gpio();
+    RAM_LOG("after-setup-gpio");
+
+    // Get Configuration from NVS partition
+    getFromNVS();
+    RAM_LOG("after-getFromNVS");
+
+    // declare variables
+    size_t currentIndex = 0;
+    prog_handler = 0;
+    sdcardMounted = false;
+    String fileToCopy;
+
+// Init Display
+#if !defined(HEADLESS) || defined(HEADLESS_WITH_TFT)
+    RAM_LOG("before-tft-begin");
+    tft->begin();
+    RAM_LOG("after-tft-begin");
+#ifdef TFT_INVERSION_ON
+    tft->invertDisplay(true);
+#endif
+
+#endif
+    tft->setRotation(rotation);
+    tft->setTextColor(FGCOLOR, BGCOLOR);
+
+    if (rotation & 0b1) {
+#if defined(HAS_TOUCH) && !defined(HAS_TOUCH_NO_BORDER)
+        tftHeight = displayConfig.width - (_fm * LH + 4);
+#else
+        tftHeight = displayConfig.width;
+#endif
+        tftWidth = displayConfig.height;
+    } else {
+#if defined(HAS_TOUCH) && !defined(HAS_TOUCH_NO_BORDER)
+        tftHeight = displayConfig.height - (_fm * LH + 4);
+#else
+        tftHeight = displayConfig.height;
+#endif
+        tftWidth = displayConfig.width;
+    }
+    tft->fillScreen(BGCOLOR);
+    initDisplay(true);
+    RAM_LOG("after-first-display");
+
+    // Init post setup GPIO before SD Card initializes
+    _post_setup_gpio();
+
+    // Set Brightness to the value stored in NVS, or default if not set
+    _setBrightness(bright);
+
+    // Performs the verification when Launcher is installed through OTA
+    partitionCrawler();
+    RAM_LOG("after-partitionCrawler");
+
+#if defined(HAS_RESISTIVE_TOUCH)
+    if (!loadTouchCalibration()) calibrateTouch();
+#endif
+    // Gets the config.conf from SD Card and fill out the settings JSON
+    getConfigs();
+    RAM_LOG("after-getConfigs");
+
+    launcherInputLockInit();
+    xTaskCreate(
+        taskInputHandler, // Task function
+        "InputHandler",   // Task Name
+        3500,             // Stack size
+        NULL,             // Task parameters
+        2,                // Task priority (0 to 3), loopTask has priority 2.
+        &xHandle          // Task handle (not used)
+    );
+
+    // Command interface over the Serial Monitor (nav/reboot/partitions/flash), always
+    // on so a host script can steer the Launcher before it auto-boots a queued OTA app.
+    static TaskHandle_t serialConsoleHandle;
+    xTaskCreate(
+        taskSerialConsole, // Task function
+        "SerialConsole",   // Task Name
+        4096,              // Stack size
+        NULL,              // Task parameters
+        1,                 // Task priority, below InputHandler/loopTask
+        &serialConsoleHandle
+    );
+
+#if defined(HAS_KEYBOARD) || defined(USE_CARDKB2)
+    std::vector<LauncherAppMetadata> bootApps = launcherListInstalledApps();
+#endif
+
+#if defined(USE_CARDKB2) && defined(CARDKB2_SDA) && defined(CARDKB2_SCL)
+    if (sdcardMounted) launcherDelayMs(300);
+    else launcherDelayMs(100);
+    cardkb2_setup(CARDKB2_SDA, CARDKB2_SCL);
+#endif
+
+    // Init any device specific hardware after TFT+SD+CardKb
+    _late_setup_gpio();
+
+    // Start Bootscreen timer
+    int i = launcherMillis();
+    int j = 0;
+    LongPress = true;
+    RAM_LOG("before-bootscreen");
+    while (launcherMillis() < i + (1000 + bootToApp * bootTimer * 1000)) { // increased from 2500 to 5000
+        initDisplay();                                                     // Inicia o display
+
+        if (launcherMillis() > (i + j * 500)) { // Serial message each ~500ms
+            launcherConsolePrintln("Press the button to enter the Launcher!");
+#if defined(HEADLESS)
+#if LED > 0
+            launcherGpioWrite(LED, j & 1 ? HIGH : LOW); // keeps on until exit
+#endif
+#endif
+            j++;
+        }
+#if defined(HAS_TOUCH)
+        if (touchPoint.pressed) {
+            LTouchPoint *t = &touchPoint;
+
+            // Tap on one of the app shortcut cards: boot that app directly
+            bool shortcutHit = false;
+            for (MenuOptions &shortcut : launcherBootAppShortcuts()) {
+                if (shortcut.contain(t->x, t->y)) {
+                    touchPoint.pressed = false;
+                    shortcut.action();
+                    shortcutHit = true;
+                    break;
+                }
+            }
+            if (shortcutHit) continue;
+
+            // Enable touch the center of the screen to get into Launcher
+            int third_x = tftWidth / 3;
+            int third_y = tftHeight / 3;
+            if (t->x > third_x * 1 && t->x < third_x * 2 && ((t->y > third_y && t->y < third_y * 2))) {
+                tft->fillScreen(BGCOLOR);
+                touchPoint.pressed = false;
+                goto Launcher;
+            }
+        }
+#endif
+        // Direct input check for startup - bypass check() function to avoid task suspension
+#if defined(HAS_1_BUTTON)
+        if (check(SelPress) || check(NextPress))
+#else
+        if (check(SelPress))
+#endif
+        {
+            tft->fillScreen(BGCOLOR);
+            goto Launcher;
+        }
+
+#if defined(HAS_KEYBOARD) || defined(USE_CARDKB2)
+        keyStroke key = _getKeyPress();
+        bool anyKeyTriggered = key.pressed && !key.enter;
+#elif defined(HAS_1_BUTTON)
+        bool anyKeyTriggered = check(EscPress);
+#elif defined(HAS_3_BUTTONS)
+        bool anyKeyTriggered = check(NextPress);
+#else
+        bool anyKeyTriggered = check(AnyKeyPress);
+#endif
+        if (anyKeyTriggered) {
+#if defined(HAS_KEYBOARD) || defined(USE_CARDKB2)
+            // Digit shortcut: 1..9,0 boots straight into that slot's installed app.
+            int appIndex = -1;
+            if (!key.word.empty()) {
+                char digit = key.word[0];
+                if (digit >= '1' && digit <= '9') appIndex = digit - '1';
+                else if (digit == '0') appIndex = 9;
+            }
+            if (appIndex >= 0 && appIndex < static_cast<int>(bootApps.size())) {
+                launcherBootAppByLabel(bootApps[appIndex].label.c_str());
+                goto Launcher;
+            }
+#endif
+            launcherBootInstalledAppOrShowMenu();
+            goto Launcher;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10)); // time to inputTask
+    }
+    // If nothing is done and there's something installed, launch it
+    if (launcherBootCurrentApp()) {
+        tft->fillScreen(BGCOLOR);
+        _setBrightness(0);
+
+        return (void)releaseHeapObjectsAndReboot();
+    }
+
+// If M5 or Enter button is pressed, continue from here
+Launcher:
+    RAM_LOG("launcher-label");
+    LongPress = false;
+    tft->fillScreen(BGCOLOR);
+    launcherConsoleFlush();
+    if (launcherPasswordLock) {
+        while (keyboard("", 63, ML_TEXT("Launcher password:", "Пароль лаунчера")) != wui_pwd) {
+            displayError(ML_TEXT("Wrong password", "Неверный пароль"));
+        }
+    }
+#if LED > 0 && defined(HEADLESS)
+    launcherGpioWrite(LED, LED_ON ? LOW : HIGH); // turn off the LED
+#endif
+}
+
+/**********************************************************************
+**  Function: loop
+**  Main loop
+**********************************************************************/
+#ifndef HEADLESS
+void loop() {
+    static bool loggedFirstLoop = false;
+    if (!loggedFirstLoop) {
+        RAM_LOG("first-loop-start");
+        loggedFirstLoop = true;
+    }
+    bool redraw = true;
+    bool update_sd = sdcardMounted;
+    int index = 0;
+    int opt = 5; // there are 3 options> 1 list SD files, 2 OTA, 3 USB and 4 Config
+    int pass_by = 0;
+    uint8_t launcherTitleTaps = 0;
+    uint32_t launcherTitleTapStarted = 0;
+    bool easterEggScreen = false;
+    bool first_loop = true;
+    getBrightness();
+    launcherConsolePrintln("Type 'help' for Serial commands.");
+    if (!sdcardMounted) index = 1; // if SD card is not present, paint SD square grey and auto select OTA
+
+    const bool tiny = (panelHeight() < 135) || (panelWidth() < 135);
+    std::vector<MenuOptions> menuItems = {
+#if !defined(DISABLE_SDCARD_ICON)
+        {"SD",
+                                         tiny ? ML_TEXT("Launch from SDCard", "Карта SD")
+              : ML_TEXT("Launch from or mng SDCard", "Файлы и прошивки на SD"),
+                                         [=]() { loopSD(false); },
+                                         sdcardMounted},
+        {"FAV",
+                                         tiny ? ML_TEXT("Favorite binaries", "Избранное")
+              : ML_TEXT("Favorite SD binaries", "Избранные прошивки"),
+                                         [=]() { loopFavorites(); },
+                                         sdcardMounted},
+#endif
+#ifndef DISABLE_OTA
+        {"OTA", ML_TEXT("Online Installer", "Установка из сети"), [=]() { ota_function(); }},
+#endif
+        {"WEB",
+                                         tiny ? ML_TEXT("Start WebUI", "Запустить WebUI")
+              : ML_TEXT("Start Web User Interface", "Запустить веб-интерфейс"),
+                                         [=]() {
+             if (webUiRunning) {
+                 std::vector<Option> wopts = {
+                     {ML_TEXT("Show IP & Login", "Адрес и вход"), [=]() { showWebUiInfo(true); }},
+                     {ML_TEXT("Stop WebUI", "Остановить WebUI"), [=]() { webUiStopRequested = true; }},
+                     {ML_TEXT("Back", "Назад"), [=]() {}},
+                 };
+                 loopOptions(wopts, true);
+             } else {
+                 loopOptionsWebUi();
+             }
+         }},
+#if defined(SOC_USB_OTG_SUPPORTED) && !defined(DISABLE_MASS_STORAGE)
+        {"USB",
+                                         tiny ? "SD->USB" : "SD->USB Interface",
+                                         [=]() {
+             if (setupSdCard()) {
+                 MassStorage();
+                 tft->drawPixel(0, 0, 0);
+                 tft->fillScreen(BGCOLOR);
+             } else {
+                 displayError(ML_TEXT("Insert SD Card", "Вставь SD-карту"));
+             }
+         }, sdcardMounted},
+#endif
+#ifdef CYD
+        {"USB", ML_TEXT("SD over USB", "SD по кабелю"), []() { cableMenu(); }},
+#endif
+        {tiny ? "PM" : "PMan", ML_TEXT("Partition Manager.", "Управление разделами"), [=]() { partList(); }},
+        {"APPS",
+                                         tiny ? ML_TEXT("Clock & Calc", "Приложения")
+              : ML_TEXT("Built-in Clock & Calculator", "Встроенные приложения"),
+                                         [=]() { appsMenu(); }},
+        {"CFG",
+                                         tiny ? ML_TEXT("Change Settings.", "Настройки")
+              : ML_TEXT("Change Launcher Settings.", "Настройки лаунчера"),
+                                         [=]() { settings_menu(); }}
+    };
+    if (first_loop) RAM_LOG("first-mainMenu-built");
+
+    for (const LauncherAppMetadata &app : launcherListInstalledApps()) {
+        String appLabel = app.label;
+        String appName = app.name.isEmpty() ? app.label : app.name;
+        String appIcon = appName.substring(0, uiOffset(appName, 5));
+        appIcon.toUpperCase();
+        menuItems.push_back(
+            {appIcon,
+             appName,
+             [appLabel]() { launcherShowAppActions(appLabel.c_str()); },
+             true,
+             false,
+             0,
+             0,
+             0,
+             0,
+             ALCOLOR}
+        );
+    }
+
+    menuItems.push_back(
+        // Add power off option for devices that are not easy to turn off
+        // on e-paper, it keeps the Launcher bootscreen printed
+        {"OFF", ML_TEXT("Turn off Device", "Выключить"), [=]() { powerOff(); }}
+    );
+
+    opt = menuItems.size(); // number of options in the menu
+    int webMenuIdx = -1;
+    for (int i = 0; i < opt; ++i) {
+        if (menuItems[i].name == "WEB" || menuItems[i].name == "WEB ON") {
+            webMenuIdx = i;
+            break;
+        }
+    }
+    bool lastWebUiRunning = false;
+    update_sd = sdcardMounted;
+    int16_t easterEggLastX = -1;
+    int16_t easterEggLastY = -1;
+    uint16_t easterEggColor = ALCOLOR;
+    auto drawEasterEggCanvas = [&]() {
+        static const uint16_t palette[5] = {0xF810, 0x07FF, 0xFFE0, 0x07E0, 0xFFFF};
+        const uint16_t bg = getWallpaperColor();
+        tft->fillScreen(bg);
+        tft->fillRoundRect(4, 4, 48, 22, 5, BGCOLOR);
+        tft->drawRoundRect(4, 4, 48, 22, 5, ALCOLOR);
+        tft->setTextSize(_fp);
+        tft->setTextColor(ALCOLOR, BGCOLOR);
+        tft->drawCentreString("<Back", 28, 11, 1);
+
+        tft->fillRoundRect(56, 4, 40, 22, 5, BGCOLOR);
+        tft->drawRoundRect(56, 4, 40, 22, 5, FGCOLOR);
+        tft->setTextColor(FGCOLOR, BGCOLOR);
+        tft->drawCentreString("Clr", 76, 11, 1);
+
+        for (int s = 0; s < 5; ++s) {
+            int sx = 104 + s * 24;
+            tft->fillCircle(sx + 9, 15, 8, palette[s]);
+            if (easterEggColor == palette[s]) tft->drawCircle(sx + 9, 15, 10, WHITE);
+        }
+
+        // Android 9 Pie inspired Material emblem
+        const int cx = tftWidth / 2;
+        const int cy = tftHeight / 2 + 12;
+        tft->fillCircle(cx, cy, 42, 0xF810);
+        tft->fillCircle(cx, cy, 32, 0x07FF);
+        tft->fillCircle(cx, cy, 22, 0xFFE0);
+        tft->fillCircle(cx, cy, 13, WHITE);
+        tft->fillCircle(cx, cy - 3, 5, 0xF810);
+        tft->fillRect(cx - 2, cy + 2, 4, 8, 0xF810);
+        tft->setTextColor(FGCOLOR, bg);
+        tft->drawCentreString("Android Pie - Draw below", cx, tftHeight - 14, 1);
+        tft->display(false);
+    };
+#ifdef CYD
+    const bool menuRussian = russianUi;
+#endif
+    while (1) {
+#ifdef CYD
+        if (russianUi != menuRussian) return;
+#endif
+        if (shouldReboot) { releaseHeapObjectsAndReboot(); }
+        if (webPowerOffRequested) {
+            webPowerOffRequested = false;
+            powerOff();
+        }
+        if (updateFromSd_var) {
+            if (webUiRunning) {
+                stopWebServerAndWifi();
+                webUiRunning = false;
+            }
+            updateFromSD(fileToCopy);
+            updateFromSd_var = false;
+            fileToCopy = "";
+            displayRedStripe(ML_TEXT("Restart your Device", "Перезагрузи устройство"));
+        }
+        if (webUiRunning && webUiStopRequested) {
+            stopWebServerAndWifi();
+            webUiRunning = false;
+            webUiStopRequested = false;
+            tft->fillScreen(getWallpaperColor());
+            tft->display(false);
+            redraw = true;
+            first_loop = true;
+            continue;
+        }
+        if (webMenuIdx >= 0 && lastWebUiRunning != webUiRunning) {
+            lastWebUiRunning = webUiRunning;
+            menuItems[webMenuIdx].name = webUiRunning ? "WEB ON" : "WEB";
+            menuItems[webMenuIdx].text =
+                webUiRunning ? (tiny ? ML_TEXT("WebUI ON (options)", "Настройки WebUI")
+                                     : ML_TEXT("WebUI ON - IP / Stop", "WebUI работает - IP / Стоп"))
+                             : (tiny ? ML_TEXT("Start WebUI", "Запустить WebUI")
+                                     : ML_TEXT("Start Web User Interface", "Запустить веб-интерфейс"));
+            menuItems[webMenuIdx].color = webUiRunning ? ALCOLOR : FGCOLOR;
+            redraw = true;
+            first_loop = true;
+        }
+        if (easterEggScreen) {
+            if (touchPoint.pressed) {
+                if (touchPoint.y < 28) {
+                    if (touchPoint.x < 54) {
+                        easterEggScreen = false;
+                        easterEggLastX = -1;
+                        easterEggLastY = -1;
+                        touchPoint.Clear();
+                        tft->fillScreen(getWallpaperColor());
+                        redraw = true;
+                        first_loop = true;
+                        continue;
+                    } else if (touchPoint.x < 98) {
+                        easterEggLastX = -1;
+                        easterEggLastY = -1;
+                        drawEasterEggCanvas();
+                        touchPoint.Clear();
+                        continue;
+                    } else if (touchPoint.x >= 102 && touchPoint.x < 224) {
+                        static const uint16_t palette[5] = {0xF810, 0x07FF, 0xFFE0, 0x07E0, 0xFFFF};
+                        int slot = (touchPoint.x - 102) / 24;
+                        if (slot >= 0 && slot < 5) {
+                            easterEggColor = palette[slot];
+                            for (int s = 0; s < 5; ++s) {
+                                int sx = 104 + s * 24;
+                                tft->drawCircle(sx + 9, 15, 10, s == slot ? WHITE : getWallpaperColor());
+                            }
+                            tft->display(false);
+                        }
+                        touchPoint.Clear();
+                        continue;
+                    }
+                }
+                if (easterEggLastX >= 0) {
+                    tft->drawLine(easterEggLastX, easterEggLastY, touchPoint.x, touchPoint.y, easterEggColor);
+                    tft->drawLine(
+                        easterEggLastX + 1, easterEggLastY, touchPoint.x + 1, touchPoint.y, easterEggColor
+                    );
+                }
+                tft->fillCircle(touchPoint.x, touchPoint.y, 2, easterEggColor);
+                easterEggLastX = touchPoint.x;
+                easterEggLastY = touchPoint.y;
+                tft->display(false);
+                touchPoint.Clear();
+            } else if (check(EscPress) || check(webEscPress)) {
+                easterEggScreen = false;
+                easterEggLastX = -1;
+                easterEggLastY = -1;
+                tft->fillScreen(getWallpaperColor());
+                redraw = true;
+                first_loop = true;
+                continue;
+            }
+            static uint32_t lastEasterEggRefresh = 0;
+            const uint32_t now = launcherMillis();
+            if (now - lastEasterEggRefresh >= 25) {
+                tft->display(false);
+                lastEasterEggRefresh = now;
+            }
+            continue;
+        }
+#if !defined(E_PAPER_DISPLAY)
+        if (animBg && !redraw && !first_loop && tftWidth >= 220 && !isScreenOff) {
+            static uint32_t lastAnimMs = 0;
+            static uint8_t animStep = 0;
+            const uint32_t now = launcherMillis();
+            if (now - lastAnimMs >= 200) {
+                lastAnimMs = now;
+                const uint16_t wall = getWallpaperColor();
+                const int baseX = tftWidth - 88;
+                const int baseY = 14;
+                for (int d = 0; d < 4; ++d) {
+                    int dx = baseX + d * 7;
+                    int dy = baseY + ((animStep + d) % 3 == 0 ? -2 : ((animStep + d) % 3 == 1 ? 0 : 2));
+                    tft->fillRect(dx - 1, baseY - 3, 4, 8, wall);
+                    uint16_t c = ((animStep + d) % 4 == 0) ? ALCOLOR : FGCOLOR;
+                    tft->fillCircle(dx, dy, 1, c);
+                }
+                animStep = (animStep + 1) & 3;
+            }
+        }
+#endif
+        if (redraw) {
+            if (update_sd != sdcardMounted) {
+                for (auto &o : menuItems) {
+                    if (o.name == "SD") o.active = sdcardMounted;
+                    if (o.name == "USB") o.active = sdcardMounted;
+                }
+                update_sd = sdcardMounted;
+            }
+            if (!dev_mode && pass_by == 5) {
+                displayMsg(ML_TEXT("Dev mode Activated", "Режим разработчика"));
+                dev_mode = true;
+                saveConfigs();
+                first_loop = 1;
+            }
+            drawMainMenu(menuItems, index, first_loop);
+            redraw = false;
+            LongPress = false;
+            returnToMenu = false;
+            tft->display(false);
+            if (first_loop) {
+                first_loop = false;
+                launcherDelayMs(350);
+                resetGlobals(); // avoid leaking command after menu is shown
+            }
+        }
+#ifndef E_PAPER_DISPLAY
+#define REFRESH_TIME_CHARGE 3000 // 3 seconds
+#else
+#define REFRESH_TIME_CHARGE 300000 // 5 minutes
+#endif
+        // Plugging/unplugging the charger raises no input event, so poll the header icons.
+        static unsigned long statusTmr = 0;
+        if (launcherMillis() - statusTmr > REFRESH_TIME_CHARGE) {
+            statusTmr = launcherMillis();
+            if (drawStatusIcons(false)) tft->display(false);
+        }
+
+#ifdef E_PAPER_DISPLAY
+        // Back has no action on the main menu. Consume it so an unread Escape
+        // cannot keep the input task from accepting navigation or Select.
+        check(EscPress);
+#endif
+        if (touchPoint.pressed) {
+            if (touchPoint.y < (LH * _fp + 20)) {
+                const uint32_t now = launcherMillis();
+                if (launcherTitleTapStarted == 0 || now - launcherTitleTapStarted > 3000) {
+                    launcherTitleTaps = 0;
+                    launcherTitleTapStarted = now;
+                }
+                if (++launcherTitleTaps >= 5) {
+                    launcherTitleTaps = 0;
+                    launcherTitleTapStarted = 0;
+                    touchPoint.Clear();
+                    easterEggScreen = true;
+                    easterEggLastX = -1;
+                    easterEggLastY = -1;
+                    easterEggColor = ALCOLOR;
+                    drawEasterEggCanvas();
+                    continue;
+                }
+                touchPoint.Clear();
+                continue;
+            }
+            int i = 0;
+            for (auto item : menuItems) {
+                if (item.contain(touchPoint.x, touchPoint.y)) {
+                    resetGlobals();
+                    if (i == index) {
+                        item.action();
+                        tft->drawPixel(0, 0, 0);
+                        tft->fillScreen(BGCOLOR);
+                        first_loop = true;
+                    } else {
+                        index = i;
+                        // Just a selection move: only the old/new icon need repainting.
+                        drawMainMenu(menuItems, index, false);
+                        break;
+                    }
+
+                    returnToMenu = false;
+                    redraw = true;
+                    goto END;
+                }
+                i++;
+            }
+            touchPoint.Clear();
+        }
+        if (check(PrevPress)) {
+            if (index == 0) index = opt - 1;
+            else if (index > 0) index--;
+            pass_by = 0;
+            redraw = true;
+        }
+        // DW Btn to next item
+        if (check(NextPress)) {
+            index++;
+            if ((index + 1) > opt) {
+                index = 0;
+                if (!dev_mode) pass_by++;
+            }
+            redraw = true;
+        }
+        auto moveMainMenuRow = [&](int direction) {
+            if (tftHeight <= 90) return;
+
+            int cols = (tftHeight > 90) ? 3 : 5;
+            int rows = (opt + cols - 1) / cols;
+            int targetRow = index / cols + direction;
+            if (targetRow < 0) {
+                targetRow = rows - 1;
+            } else if (targetRow >= rows) {
+                targetRow = 0;
+            }
+
+            int targetStart = targetRow * cols;
+            int targetEnd = targetStart + cols;
+            if (targetEnd > opt) targetEnd = opt;
+
+            int currentCenter = menuItems[index].x + menuItems[index].w / 2;
+            int nextIndex = targetStart;
+            int bestDistance = 0x7fffffff;
+            for (int i = targetStart; i < targetEnd; ++i) {
+                int candidateCenter = menuItems[i].x + menuItems[i].w / 2;
+                int distance = candidateCenter > currentCenter ? candidateCenter - currentCenter
+                                                               : currentCenter - candidateCenter;
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    nextIndex = i;
+                }
+            }
+
+            index = nextIndex;
+            pass_by = 0;
+            redraw = true;
+        };
+
+        if (check(UpPress)) { moveMainMenuRow(-1); }
+        if (check(DownPress)) { moveMainMenuRow(1); }
+
+        // Select and run function
+        if (check(SelPress)) {
+            menuItems.at(index).action(); // Call the action associated with the selected menu item
+            tft->drawPixel(0, 0, 0);
+            tft->fillScreen(getWallpaperColor());
+            pass_by = 0;
+            returnToMenu = false;
+            redraw = true;
+            first_loop = true;
+            goto END;
+        }
+
+#if defined(HAS_KEYBOARD)
+        // Boot a file bound to a keyboard shortcut (Settings -> Manage shortcuts / SD "Bind to key")
+        {
+            keyStroke key = _getKeyPress();
+            if (key.pressed && !key.enter && !key.exit_key && !key.word.empty()) {
+                char pressedChar = key.word[0];
+                if (pressedChar >= 'A' && pressedChar <= 'Z') pressedChar += ('a' - 'A');
+                String pressedKey = String(pressedChar);
+                String boundPath;
+                if (sdcardMounted && getKeyBinding(pressedKey, boundPath)) {
+                    if (SDM.exists(boundPath)) {
+                        updateFromSD(boundPath); // reboots on success; only returns on failure
+                    } else {
+                        displayError(ML_TEXT("File not found", "Файл не найден"));
+                        removeKeyBinding(pressedKey);
+                        displayMsg(String("'") + pressedKey + "' removed");
+                    }
+                    tft->drawPixel(0, 0, 0);
+                    tft->fillScreen(BGCOLOR);
+                    pass_by = 0;
+                    returnToMenu = false;
+                    redraw = true;
+                    goto END;
+                }
+            }
+        }
+#endif
+        checkReboot();
+    }
+
+END:
+    vTaskDelay(pdMS_TO_TICKS(10));
+}
+
+#else
+static bool headlessTrySavedWifi(const std::vector<LauncherWifiAp> &networks) {
+    std::vector<LauncherSavedWifiNetwork> savedNetworks = getSavedWifiNetworks();
+    if (savedNetworks.empty()) {
+        launcherConsolePrintln("No saved WiFi networks found.");
+        return false;
+    }
+
+    if (networks.empty()) {
+        launcherConsolePrintln("No WiFi networks found in scan.");
+        return false;
+    }
+
+    for (const LauncherWifiAp &network : networks) {
+        String networkSsid = network.ssid.c_str();
+        if (networkSsid.isEmpty()) continue;
+
+        for (const LauncherSavedWifiNetwork &saved : savedNetworks) {
+            if (networkSsid != saved.ssid) continue;
+
+            String savedPwd;
+            if (!getWifiCredential(saved.ssid, savedPwd)) continue;
+
+            ssid = saved.ssid;
+            pwd = savedPwd;
+            int count = 0;
+            launcherConsolePrintf("Connecting to saved SSID: %s\n", ssid.c_str());
+
+            LauncherWifiConnectState connectState = LauncherWifiConnectState::Pending;
+            while (connectState != LauncherWifiConnectState::Connected) {
+                connectState = launcherWifiConnectStatus(ssid.c_str(), pwd.c_str(), 500);
+                if (connectState == LauncherWifiConnectState::Connected) return true;
+                if (connectState == LauncherWifiConnectState::WrongPassword) {
+                    launcherConsolePrintln("Wrong Password");
+                    break;
+                }
+#if LED > 0
+                launcherGpioWrite(LED, count & 1 ? LED_ON : (LED_ON ? LOW : HIGH)); // blink the LED
+#endif
+                launcherConsolePrint(".");
+                count++;
+                if (connectState == LauncherWifiConnectState::Failed || count > 20) break;
+            }
+            launcherConsolePrintln("");
+        }
+    }
+
+    return launcherWifiIsConnected();
+}
+
+void loop() { // Start SD card, If there's no SD Card installed, see if there's ssid saved on memory,
+    RAM_LOG("headless-loop-start");
+    launcherConsolePrintLong(
+        "     _                            _               \n"
+        "    | |                          | |              \n"
+        "    | |     __ _ _   _ _ __   ___| |__   ___ _ __ \n"
+        "    | |    / _` | | | | '_ \\ / __| '_ \\ / _ \\ '__|\n"
+        "    | |___| (_| | |_| | | | | (__| | | |  __/ |   \n"
+        "    |______\\__,_|\\__,_|_| |_|\\___|_| |_|\\___|_|   \n"
+        "    ----------------------------------------------\n"
+        "Welcome to Launcher, an ESP32 firmware where you can have\n"
+        "a better control on what you are running on it.\n\n"
+        "Now it will Start a web interface, where you can flash a new\n"
+        "firmware on a dedicated partition, and swap it whenever you\n"
+        "want using this Launcher.\n\n\n"
+    );
+    getConfigs();
+    launcherConsolePrintln("Scanning networks...");
+    std::vector<LauncherWifiAp> networks;
+    int nets = launcherWifiScan(networks);
+    bool mode_ap = true;
+
+    if (nets >= 0) headlessTrySavedWifi(networks);
+    else launcherConsolePrintln("WiFi scan failed.");
+
+    if (!launcherWifiIsConnected()) {
+        launcherConsolePrintln(
+            "Couldn't connect to a saved WiFi network,\n"
+            "you can configure it on the WebUI.\n\n"
+            "Starting the Launcher in Access point mode\n"
+            "Connect into the following network\n"
+            "with no other network (mobile data off and unplug wired connections)"
+        );
+    }
+
+    // if there's no network information, open in Access Point Mode
+    if (launcherWifiIsConnected()) mode_ap = false;
+
+    startWebUi("", 0, mode_ap);
+
+    launcherConsolePrintln("Type 'help' for Serial commands.");
+
+    // sorfware will keep trapped in startWebUi loop..
+}
+#endif

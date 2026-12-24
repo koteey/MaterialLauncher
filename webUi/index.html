@@ -1,0 +1,134 @@
+<!DOCTYPE HTML>
+<html lang="ru">
+<head>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="UTF-8">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="w">
+  <div class="card">
+    <div class="brand-mark">ML</div>
+    <div>
+      <h1>Material Launcher</h1>
+      <p class="subtitle">Панель управления</p>
+    </div>
+    <div class="row" style="margin-bottom:6px">
+      <div class="tag">v <b id="firmwareVersion">&#8230;</b></div>
+    </div>
+  </div>
+  <div class="card" id="installedAppsCard" style="display:none">
+    <h3>Установленные прошивки</h3>
+    <div class="row" id="installedAppsList"></div>
+  </div>
+  <div class="grid">
+    <section class="card dashboard-card">
+      <h3>Состояние платы</h3>
+      <div class="status-grid">
+        <div><span>Прошивка</span><b id="dashVersion">...</b></div>
+        <div><span>IP</span><b id="dashIp">...</b></div>
+        <div><span>Свободно на SD</span><b id="dashSdFree">...</b></div>
+        <div><span>Занято на SD</span><b id="dashSdUsed">...</b></div>
+        <div><span>Приложения</span><b id="dashApps">...</b></div>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <span class="subtitle">Яркость <b id="brightVal">...</b></span>
+        <input type="range" id="brightSlider" min="10" max="100" step="5" value="100" onchange="setDeviceBrightness(this.value)" oninput="_('brightVal').textContent=this.value+'%'" style="margin:2px 0">
+      </div>
+      <button class="wide" onclick="refreshDashboard()">Обновить данные</button>
+    </section>
+    <section class="card dashboard-card">
+      <h3>Управление</h3>
+      <div class="controller">
+        <button onclick="sendControl('up')" aria-label="Вверх">&#9650;</button>
+        <button onclick="sendControl('back')">Назад</button>
+        <button onclick="sendControl('select')">ОК</button>
+        <button onclick="sendControl('left')" aria-label="Влево">&#9664;</button>
+        <button onclick="sendControl('down')" aria-label="Вниз">&#9660;</button>
+        <button onclick="sendControl('right')" aria-label="Вправо">&#9654;</button>
+      </div>
+      <div class="row" style="margin-top:8px;gap:6px">
+        <input type="text" id="remoteTextInput" placeholder="Текст для устройства…" style="flex:1" onkeydown="if(event.key==='Enter')sendRemoteText()">
+        <button onclick="sendRemoteText()" style="white-space:nowrap">&#9166; Отправить</button>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <button class="danger" style="flex:1" onclick="sendControl('stop-webui')">Остановить WebUI</button>
+        <button class="danger" style="flex:1" onclick="sendControl('poweroff')">Выключить</button>
+      </div>
+    </section>
+  </div>
+  <div class="card">
+    <form id="save" enctype="multipart/form-data" method="post">
+      <input type="hidden" id="actualFolder" name="actualFolder" value="/">
+    </form>
+    <button class="hbg" onclick="toggleMenu()">&#9776; Меню</button>
+    <div class="row" id="menu">
+      <button onclick="toggleConfigOverlay()">&#9881; Настройки</button>
+      <button onclick="callOTA()">&#8593; OTA</button>
+      <button onclick="listFilesButton('/')">&#128193; Файлы</button>
+      <button onclick="loadPartitions()">&#128202; Разделы</button>
+      <button onclick="window.open('https://bmorcelli.github.io/Launcher/catalog.html','_blank','noopener,noreferrer')">Каталог прошивок &#8599;</button>
+    </div>
+    <div class="hint"><b>Совместимость JPEG</b><span>Браузер преобразует прогрессивные JPEG в обычные прямо на устройстве, без отправки сторонним сервисам.</span></div>
+  </div>
+  <div id="status" role="status"></div>
+  <div id="detailsheader"></div>
+  <div id="drop-area" class="drop-area"><div id="details"></div></div>
+  <div id="OTAdetails" style="display:none">
+    <input type="file" id="fileInput" onchange="analyzeFile()" style="display:none" accept=".bin">
+    <div id="analysisOutput"></div>
+    <div id="spiffsInfo" style="display:none">
+      <p><b>SPIFFS</b> — файловая система ESP32. Она нужна некоторым приложениям, например <b>OrcaOne</b>.</p>
+    </div>
+  </div>
+  <div id="updetailsheader"></div>
+  <div id="updetails"></div>
+</div>
+<div id="nvs" class="modal">
+  <div class="mhdr">
+    <span class="mtitle">Настройки NVS</span>
+    <span><button onclick="eraseBleBonds()">&#128279; Удалить пары BLE</button> <button onclick="saveNvs()">&#128190; Сохранить</button> <button onclick="_('nvs').style.display='none'">&#10006;</button></span>
+  </div>
+  <div id="nvs-body"></div>
+</div>
+<div id="editor" class="modal">
+  <div class="mhdr">
+    <input id="editor-title" class="mtitle" type="text" spellcheck="false">
+    <span><button onclick="saveFile()">&#128190; Сохранить</button> <button onclick="_('editor').style.display='none'">&#10006;</button></span>
+  </div>
+  <textarea id="editor-content"></textarea>
+</div>
+<div id="upmodal">
+  <div id="upbox">
+    <h3>Загрузка</h3>
+    <div id="uplist"></div>
+  </div>
+</div>
+<div id="configOverlay" onclick="closeConfigOverlay(event)">
+  <div id="configBox">
+    <div class="mhdr">
+      <span class="mtitle">Настройки</span>
+      <span><button onclick="toggleConfigOverlay()">&#10006;</button></span>
+    </div>
+    <div class="row" style="flex-direction:column;align-items:stretch">
+      <button onclick="rebootButton()">&#8635; Перезагрузка</button>
+      <button onclick="SDConfig()">Контакты SD</button>
+      <button onclick="WifiConfig('ssid')">WiFi</button>
+      <button onclick="WifiConfig('usr')">Логин и пароль</button>
+      <button onclick="loadNvs()">&#9881; NVS</button>
+      <button onclick="logoutButton()">&#10006; Выход</button>
+    </div>
+  </div>
+</div>
+<div id="pmanResizeOverlay" onclick="closePmanResizeOverlay(event)">
+  <div id="pmanResizeBox">
+    <div class="mhdr">
+      <span id="pmanResizeTitle" class="mtitle">Размер</span>
+      <span><button onclick="pmanResizeConfirm()">&#128190; Применить</button> <button onclick="_('pmanResizeOverlay').classList.remove('open')">&#10006;</button></span>
+    </div>
+    <div id="pmanResizeBody"></div>
+  </div>
+</div>
+<script src="scripts.js"></script>
+</body>
+</html>

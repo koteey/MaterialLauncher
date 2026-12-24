@@ -1,0 +1,181 @@
+#ifndef CYRILLIC_FONT_H
+#define CYRILLIC_FONT_H
+
+#include "display.h"
+#include <Arduino.h>
+
+// 5x7 pixel bitmaps for 66 Russian Cyrillic letters (33 uppercase + 33 lowercase)
+// 5 bytes per character (columns 0..4, LSB at top)
+static const uint8_t PROGMEM cyrillic_glyphs[66][5] = {
+    // Uppercase: А-Я, Ё (indices 0..32)
+    {0x7E, 0x11, 0x11, 0x11, 0x7E}, // 0: А
+    {0x7F, 0x49, 0x49, 0x49, 0x31}, // 1: Б
+    {0x7F, 0x49, 0x49, 0x49, 0x36}, // 2: В
+    {0x7F, 0x01, 0x01, 0x01, 0x03}, // 3: Г
+    {0x60, 0x3F, 0x21, 0x3F, 0x60}, // 4: Д
+    {0x7F, 0x49, 0x49, 0x49, 0x41}, // 5: Е
+    {0x77, 0x08, 0x7F, 0x08, 0x77}, // 6: Ж
+    {0x41, 0x49, 0x49, 0x49, 0x36}, // 7: З
+    {0x7F, 0x10, 0x08, 0x04, 0x7F}, // 8: И
+    {0x7F, 0x10, 0x0A, 0x05, 0x7F}, // 9: Й
+    {0x7F, 0x08, 0x14, 0x22, 0x41}, // 10: К
+    {0x40, 0x3E, 0x01, 0x01, 0x7F}, // 11: Л
+    {0x7F, 0x02, 0x04, 0x02, 0x7F}, // 12: М
+    {0x7F, 0x08, 0x08, 0x08, 0x7F}, // 13: Н
+    {0x3E, 0x41, 0x41, 0x41, 0x3E}, // 14: О
+    {0x7F, 0x01, 0x01, 0x01, 0x7F}, // 15: П
+    {0x7F, 0x09, 0x09, 0x09, 0x06}, // 16: Р
+    {0x3E, 0x41, 0x41, 0x41, 0x22}, // 17: С
+    {0x01, 0x01, 0x7F, 0x01, 0x01}, // 18: Т
+    {0x03, 0x04, 0x78, 0x04, 0x03}, // 19: У
+    {0x1C, 0x22, 0x7F, 0x22, 0x1C}, // 20: Ф
+    {0x63, 0x14, 0x08, 0x14, 0x63}, // 21: Х
+    {0x7F, 0x40, 0x40, 0x7F, 0xC0}, // 22: Ц
+    {0x07, 0x08, 0x08, 0x7F, 0x00}, // 23: Ч
+    {0x7F, 0x40, 0x7F, 0x40, 0x7F}, // 24: Ш
+    {0x7F, 0x40, 0x7F, 0x40, 0xFF}, // 25: Щ
+    {0x01, 0x7F, 0x48, 0x48, 0x30}, // 26: Ъ
+    {0x7F, 0x48, 0x30, 0x00, 0x7F}, // 27: Ы
+    {0x7F, 0x48, 0x48, 0x48, 0x30}, // 28: Ь
+    {0x41, 0x49, 0x49, 0x49, 0x3E}, // 29: Э
+    {0x7F, 0x08, 0x3E, 0x41, 0x3E}, // 30: Ю
+    {0x46, 0x29, 0x19, 0x09, 0x7F}, // 31: Я
+    {0x7D, 0x48, 0x48, 0x48, 0x41}, // 32: Ё
+
+    // Lowercase: а-я, ё (indices 33..65)
+    {0x20, 0x54, 0x54, 0x78, 0x40}, // 33: а
+    {0x7C, 0x54, 0x54, 0x24, 0x00}, // 34: б
+    {0x7C, 0x54, 0x54, 0x28, 0x00}, // 35: в
+    {0x7C, 0x04, 0x04, 0x0C, 0x00}, // 36: г
+    {0xC0, 0x7C, 0x44, 0x7C, 0xC0}, // 37: д
+    {0x38, 0x54, 0x54, 0x18, 0x00}, // 38: е
+    {0x6C, 0x10, 0x7C, 0x10, 0x6C}, // 39: ж
+    {0x44, 0x54, 0x54, 0x28, 0x00}, // 40: з
+    {0x7C, 0x20, 0x10, 0x7C, 0x00}, // 41: и
+    {0x7C, 0x24, 0x12, 0x7C, 0x00}, // 42: й
+    {0x7C, 0x10, 0x28, 0x44, 0x00}, // 43: к
+    {0x60, 0x1C, 0x04, 0x7C, 0x00}, // 44: л
+    {0x7C, 0x08, 0x10, 0x08, 0x7C}, // 45: м
+    {0x7C, 0x10, 0x10, 0x7C, 0x00}, // 46: н
+    {0x38, 0x44, 0x44, 0x38, 0x00}, // 47: о
+    {0x7C, 0x04, 0x04, 0x7C, 0x00}, // 48: п
+    {0xFC, 0x24, 0x24, 0x18, 0x00}, // 49: р
+    {0x38, 0x44, 0x44, 0x28, 0x00}, // 50: с
+    {0x04, 0x04, 0x7C, 0x04, 0x04}, // 51: т
+    {0x0C, 0x50, 0x50, 0x3C, 0x00}, // 52: у
+    {0x18, 0x24, 0xFC, 0x24, 0x18}, // 53: ф
+    {0x44, 0x28, 0x10, 0x28, 0x44}, // 54: х
+    {0x7C, 0x40, 0x7C, 0xC0, 0x00}, // 55: ц
+    {0x1C, 0x20, 0x20, 0x7C, 0x00}, // 56: ч
+    {0x7C, 0x40, 0x7C, 0x40, 0x7C}, // 57: ш
+    {0x7C, 0x40, 0x7C, 0x40, 0xFC}, // 58: щ
+    {0x04, 0x7C, 0x50, 0x20, 0x00}, // 59: ъ
+    {0x7C, 0x50, 0x20, 0x7C, 0x00}, // 60: ы
+    {0x7C, 0x50, 0x50, 0x20, 0x00}, // 61: ь
+    {0x28, 0x54, 0x54, 0x38, 0x00}, // 62: э
+    {0x7C, 0x10, 0x38, 0x44, 0x38}, // 63: ю
+    {0x48, 0x34, 0x14, 0x7C, 0x00}, // 64: я
+    {0x3A, 0x54, 0x54, 0x1A, 0x00}  // 65: ё
+};
+
+// Returns glyph index (0..65) for a UTF-8 Cyrillic codepoint, or -1 if not Cyrillic
+inline int getCyrillicGlyphIndex(uint16_t unicode) {
+    if (unicode == 0x0401) return 32; // Ё
+    if (unicode == 0x0451) return 65; // ё
+    if (unicode >= 0x0410 && unicode <= 0x042F) {
+        return unicode - 0x0410; // А..Я -> 0..31
+    }
+    if (unicode >= 0x0430 && unicode <= 0x044F) {
+        return 33 + (unicode - 0x0430); // а..я -> 33..64
+    }
+    return -1;
+}
+
+// Draw a single 5x7 Cyrillic glyph at (x, y)
+inline void
+drawCyrillicChar(int32_t x, int32_t y, int glyphIdx, uint16_t color, uint16_t bg, uint8_t size = 1) {
+    if (glyphIdx < 0 || glyphIdx >= 66) return;
+    for (int col = 0; col < 5; ++col) {
+        uint8_t line = pgm_read_byte(&cyrillic_glyphs[glyphIdx][col]);
+        for (int row = 0; row < 8; ++row) {
+            bool pixelOn = (line >> row) & 1;
+            uint16_t c = pixelOn ? color : bg;
+            if (size == 1) {
+                tft->drawPixel(x + col, y + row, c);
+            } else {
+                tft->fillRect(x + col * size, y + row * size, size, size, c);
+            }
+        }
+    }
+    // 6th column: spacing
+    if (size == 1) {
+        tft->drawFastVLine(x + 5, y, 8, bg);
+    } else {
+        tft->fillRect(x + 5 * size, y, size, 8 * size, bg);
+    }
+}
+
+// Calculate visual character length of a UTF-8 string (each multi-byte char counts as 1)
+inline int utf8VisualLength(const String &str) {
+    int count = 0;
+    const size_t len = str.length();
+    for (size_t i = 0; i < len; ++i) {
+        uint8_t b = static_cast<uint8_t>(str[i]);
+        if ((b & 0xC0) != 0x80) { // Start of UTF-8 code point
+            count++;
+        }
+    }
+    return count;
+}
+
+// Draw a full UTF-8 string with proper ASCII and Cyrillic support
+inline int32_t
+drawUtf8String(const String &str, int32_t x, int32_t y, uint16_t color, uint16_t bg, uint8_t size = 1) {
+    int32_t curX = x;
+    const size_t len = str.length();
+    const int charW = 6 * size;
+    const int charH = 8 * size;
+
+    for (size_t i = 0; i < len; ++i) {
+        uint8_t b1 = static_cast<uint8_t>(str[i]);
+
+        if (b1 < 0x80) {
+            // Standard ASCII character
+            char single[2] = {static_cast<char>(b1), 0};
+            tft->setTextColor(color, bg);
+            tft->setTextSize(size);
+            tft->drawString(single, curX, y);
+            curX += charW;
+        } else if ((b1 == 0xD0 || b1 == 0xD1) && i + 1 < len) {
+            // Two-byte UTF-8 Cyrillic character
+            uint8_t b2 = static_cast<uint8_t>(str[++i]);
+            uint16_t unicode = ((b1 & 0x1F) << 6) | (b2 & 0x3F);
+            int glyphIdx = getCyrillicGlyphIndex(unicode);
+            if (glyphIdx >= 0) {
+                drawCyrillicChar(curX, y, glyphIdx, color, bg, size);
+            } else {
+                // Fallback for unknown unicode: draw space or ?
+                tft->fillRect(curX, y, charW, charH, bg);
+            }
+            curX += charW;
+        } else if ((b1 & 0xE0) == 0xC0 && i + 1 < len) {
+            // Other 2-byte UTF-8
+            i += 1;
+            tft->fillRect(curX, y, charW, charH, bg);
+            curX += charW;
+        } else if ((b1 & 0xF0) == 0xE0 && i + 2 < len) {
+            // 3-byte UTF-8
+            i += 2;
+            tft->fillRect(curX, y, charW, charH, bg);
+            curX += charW;
+        } else if ((b1 & 0xF8) == 0xF0 && i + 3 < len) {
+            // 4-byte UTF-8
+            i += 3;
+            tft->fillRect(curX, y, charW, charH, bg);
+            curX += charW;
+        }
+    }
+    return curX - x;
+}
+
+#endif // CYRILLIC_FONT_H

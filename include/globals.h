@@ -57,6 +57,7 @@ struct MenuOptions {
     uint16_t w;
     uint16_t h;
     uint16_t color;
+    String iconKey; // shared user SVG identity, empty = built-in icon
 
     MenuOptions(
         String name, String text, std::function<void()> action, bool active = true, bool selected = false,

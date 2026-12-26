@@ -4,6 +4,9 @@
 #include "powerSave.h"
 #include "settings.h"
 #include "ui_text.h"
+#ifdef ML_E32R28T_BATTERY
+#include "hal/power/e32r28t_battery.h"
+#endif
 #include <globals.h>
 #include <soc/soc_caps.h>
 #if SOC_USB_SERIAL_JTAG_SUPPORTED
@@ -1212,6 +1215,10 @@ static float analogBatMv() {
     static bool adcInitialized = false;
     if (!adcInitialized) {
         launcherGpioInput(ANALOG_BAT_PIN);
+#ifdef ML_E32R28T_BATTERY
+        // GPIO34 is an ADC1 input. 11dB covers the 1.4--2.18 V divider range.
+        analogSetPinAttenuation(ANALOG_BAT_PIN, ADC_11db);
+#endif
         adcInitialized = true;
     }
     return (float)analogReadMilliVolts(ANALOG_BAT_PIN) * ANALOG_BAT_MULTIPLIER;
@@ -1223,7 +1230,36 @@ static float analogBatMv() {
 ** Description:   Delivers the battery value from 0-100
 ***************************************************************************************/
 int __attribute__((weak)) getBattery() {
-#ifdef ANALOG_BAT_PIN
+#if defined(ML_E32R28T_BATTERY)
+    static uint32_t last = 0;
+    static uint32_t filteredMv = 0;
+    static int percent = -1;
+    static bool sampled = false;
+    const uint32_t now = launcherMillis();
+    if (!sampled || now - last >= 2000) {
+        sampled = true;
+        last = now;
+        // Trim one high/low outlier; bypass capacitor and short spacing
+        // let the high-impedance divider settle between ADC conversions.
+        uint32_t sum = 0, lo = UINT32_MAX, hi = 0;
+        for (int i = 0; i < 9; ++i) {
+            const uint32_t mv = (uint32_t)analogBatMv();
+            sum += mv;
+            if (mv < lo) lo = mv;
+            if (mv > hi) hi = mv;
+            if (i != 8) launcherDelayMs(2);
+        }
+        const uint32_t mv = (sum - lo - hi + 3) / 7;
+        if (e32r28tBatteryPercent(mv) < 0) {
+            filteredMv = 0;
+            percent = -1;
+        } else {
+            filteredMv = filteredMv ? ((filteredMv * 3 + mv + 2) / 4) : mv;
+            percent = e32r28tBatteryPercent(filteredMv);
+        }
+    }
+    return percent;
+#elif defined(ANALOG_BAT_PIN)
     float actualVoltage = analogBatMv();
     const float MIN_VOLTAGE = 3300.0f;
     const float MAX_VOLTAGE = 4150.0f;
@@ -1248,6 +1284,11 @@ int __attribute__((weak)) getBattery() {
 **                   drop; that is the price of having no charge-status line.
 ***************************************************************************************/
 bool __attribute__((weak)) isCharging() {
+#ifdef ML_E32R28T_BATTERY
+    // No readable charge-status GPIO on LCDWIKI E32R28T.
+    // Voltage alone cannot distinguish charging from a load change.
+    return false;
+#else
     bool charging = false;
 #if SOC_USB_SERIAL_JTAG_SUPPORTED
     charging = usb_serial_jtag_is_connected();
@@ -1286,4 +1327,5 @@ bool __attribute__((weak)) isCharging() {
     charging = charging || plugged;
 #endif
     return charging;
+#endif
 }

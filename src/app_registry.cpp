@@ -2,6 +2,8 @@
 #include "backup_manager.h"
 #include "ble_bonds.h"
 #include "display.h"
+#include "firmware_metadata.h"
+#include "firmware_icon.h"
 #include "idf/launcher_platform.h"
 #include "mykeyboard.h"
 #include "nvs_helpers.h"
@@ -132,6 +134,19 @@ String loadSourceFileForLabel(const char *label) {
     return loadNvsString(dataKeyForLabel("p_", label).c_str(), kSourceFileMaxLen);
 }
 
+// New installs retain the full-filename identity before the legacy source string
+// is truncated. For older installs, consult the backup registry only when necessary.
+String loadMetadataKeyForLabel(const char *label, String source, const String &appNum) {
+    String key = loadNvsString(dataKeyForLabel("m_", label).c_str(), 18);
+    if (!key.isEmpty()) return key;
+    if (sdcardMounted && !appNum.isEmpty() && (source.isEmpty() || source.length() >= kSourceFileMaxLen - 3)) {
+        const BackupInstallInfo info = loadInstalledFromConfig(appNum);
+        if (!info.sdFilepath.isEmpty()) source = info.sdFilepath;
+    }
+    if (source.isEmpty()) source = String("installed:") + label;
+    return firmwareMetadataKey(source);
+}
+
 bool saveSourceFileForLabel(const char *label, const String &sourceFile) {
     if (!label || !label[0]) return false;
     size_t end = std::min<size_t>(sourceFile.length(), kSourceFileMaxLen);
@@ -197,6 +212,7 @@ std::vector<LauncherAppMetadata> launcherLoadAppRegistry() {
         app.spiffsLabel = loadSpiffsLabelForLabel(entry.label);
         app.appNum = loadAppNumForLabel(entry.label);
         app.sourceFile = loadSourceFileForLabel(entry.label);
+        app.metadataKey = loadMetadataKeyForLabel(entry.label, app.sourceFile, app.appNum);
         if (!app.name.isEmpty()) apps.push_back(app);
     }
     return apps;
@@ -217,7 +233,7 @@ bool launcherPruneAppRegistry(const LauncherPartitionTable &table) {
 
         bool remove = false;
         const bool linkedKey =
-            key[1] == '_' && (key[0] == 'f' || key[0] == 's' || key[0] == 'n' || key[0] == 'p');
+            key[1] == '_' && (key[0] == 'f' || key[0] == 's' || key[0] == 'n' || key[0] == 'p' || key[0] == 'm');
         if (linkedKey) {
             remove = true;
             for (const LauncherPartitionEntry &entry : table.entries) {
@@ -281,6 +297,11 @@ bool launcherSaveAppMetadata(const LauncherAppMetadata &app) {
     if (saved) saved = saveSpiffsLabelForLabel(app.label.c_str(), app.spiffsLabel);
     if (saved && !app.appNum.isEmpty()) saved = saveAppNumForLabel(app.label.c_str(), app.appNum);
     if (saved) saved = saveSourceFileForLabel(app.label.c_str(), app.sourceFile);
+    if (saved) {
+        const String key = firmwareMetadataKey(app.sourceFile.isEmpty() ? String("installed:") + app.label : app.sourceFile);
+        if (!saveNvsString(dataKeyForLabel("m_", app.label.c_str()).c_str(), key))
+            launcherConsolePrintf("App registry: metadata key save failed label=%s\n", app.label.c_str());
+    }
     launcherConsolePrintf(
         "App registry: save label=%s name=%s fat=%s spiffs=%s appNum=%s source=%s ok=%d\n",
         app.label.c_str(),
@@ -301,7 +322,7 @@ bool launcherRemoveAppMetadata(const char *label) {
     if (!handle) return false;
 
     bool ok = lnvs::eraseKey(handle.raw(), label);
-    for (const char *prefix : {"f_", "s_", "n_", "p_"}) {
+    for (const char *prefix : {"f_", "s_", "n_", "p_", "m_"}) {
         if (!ok) break;
         ok = lnvs::eraseKey(handle.raw(), dataKeyForLabel(prefix, label).c_str());
     }
@@ -453,6 +474,9 @@ std::vector<LauncherAppMetadata> launcherListInstalledApps() {
         app.label = String(entry.label);
         app.name = loadAppNameForLabel(entry.label);
         if (app.name.isEmpty()) app.name = app.label;
+        app.appNum = loadAppNumForLabel(entry.label);
+        app.sourceFile = loadSourceFileForLabel(entry.label);
+        app.metadataKey = loadMetadataKeyForLabel(entry.label, app.sourceFile, app.appNum);
         launcherConsolePrintf("App menu item: label=%s name=%s\n", app.label.c_str(), app.name.c_str());
         apps.push_back(app);
     }
@@ -708,6 +732,18 @@ void launcherShowAppActions(const char *label) {
         }
     }
 
+    const String metaKey = loadMetadataKeyForLabel(label, loadSourceFileForLabel(label), appNum);
+    appOptions.push_back({ML_TEXT("Category", "Категория"), [metaKey]() {
+                              firmwareAssignCategoryMenu(metaKey);
+                          }});
+    appOptions.push_back({ML_TEXT("Choose SVG icon", "Выбрать SVG-иконку"), [metaKey]() {
+                              firmwareChooseIcon(metaKey);
+                          }});
+    if (firmwareHasIcon(metaKey)) {
+        appOptions.push_back({ML_TEXT("Remove SVG icon", "Убрать SVG-иконку"), [metaKey]() {
+                                  firmwareRemoveIcon(metaKey);
+                              }});
+    }
     appOptions.push_back({String(ML_TEXT("Delete ", "Удалить ")) + appName, [appLabel]() {
                               launcherDeleteAppByLabel(appLabel.c_str());
                           }});

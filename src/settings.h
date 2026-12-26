@@ -3,6 +3,7 @@
 
 #include <ArduinoJson.h>
 #include <vector>
+#include <functional>
 
 /*
 config.conf JSON structure
@@ -52,7 +53,10 @@ struct LauncherSavedWifiNetwork {
     bool hasPassword;
 };
 std::vector<LauncherSavedWifiNetwork> getSavedWifiNetworks();
-std::vector<String> getFavoriteBinaryPaths();
+bool getFavoriteBinaryPage(
+    size_t offset, size_t limit, const std::function<bool(const String &)> &matches,
+    std::vector<String> &entries, size_t &total
+);
 bool addFavoriteBinaryPath(const String &path);
 bool removeFavoriteBinaryPath(const String &path);
 bool isFavoriteBinaryPath(const String &path);

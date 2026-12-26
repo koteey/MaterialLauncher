@@ -1,5 +1,6 @@
 #include "display.h"
 #include "app_registry.h"
+#include "firmware_icon.h"
 #include "cardkb2.h"
 #include "idf/idf_wifi.h"
 #include "idf/launcher_platform.h"
@@ -1299,12 +1300,19 @@ void drawMainMenu(std::vector<MenuOptions> &opt, int index, bool forceFullRedraw
             tft->fillRoundRect(x, y, w - 6, h - 6, 8, selectedColor);
             tft->setTextColor(BGCOLOR, selectedColor);
             if (showIcon) {
-                drawMenuTileIcon(
-                    opt[i].name, opt[i].text, x + (w - 6) / 2, y + (h - 6) / 3, BGCOLOR, selectedColor
-                );
+                if (!firmwareDrawIcon(opt[i].iconKey, x + (w - 6) / 2, y + (h - 6) / 3, 20, BGCOLOR, selectedColor))
+                    drawMenuTileIcon(
+                        opt[i].name, opt[i].text, x + (w - 6) / 2, y + (h - 6) / 3, BGCOLOR, selectedColor
+                    );
                 tft->drawCentreString(caption, x + (w - 6) / 2, y + (h - 6) - LH * f_size - 4, 1);
             } else {
-                tft->drawCentreString(caption, x + (w - 6) / 2, y + (h - 6) / 2 - LH * f_size / 2, 1);
+                int center = x + (w - 6) / 2;
+                if (h >= 23 && w >= 42 && firmwareDrawIcon(opt[i].iconKey, x + 12, y + (h - 6) / 2, 12, BGCOLOR, selectedColor)) {
+                    int chars = (w - 30) / (LW * f_size);
+                    caption = caption.substring(0, uiOffset(caption, chars > 0 ? chars : 1));
+                    center += 8;
+                }
+                tft->drawCentreString(caption, center, y + (h - 6) / 2 - LH * f_size / 2, 1);
             }
         } else {
             int drawX = x;
@@ -1326,12 +1334,19 @@ void drawMainMenu(std::vector<MenuOptions> &opt, int index, bool forceFullRedraw
             tft->drawRoundRect(drawX + 3, drawY + 3, drawW - 6, drawH - 6, 8, itemColor);
             tft->setTextColor(itemColor, BGCOLOR);
             if (showIcon) {
-                drawMenuTileIcon(
-                    opt[i].name, opt[i].text, drawX + drawW / 2, drawY + drawH / 3, itemColor, BGCOLOR
-                );
+                if (!firmwareDrawIcon(opt[i].iconKey, drawX + drawW / 2, drawY + drawH / 3, 20, itemColor, BGCOLOR))
+                    drawMenuTileIcon(
+                        opt[i].name, opt[i].text, drawX + drawW / 2, drawY + drawH / 3, itemColor, BGCOLOR
+                    );
                 tft->drawCentreString(caption, drawX + drawW / 2, drawY + drawH - LH * f_size - 7, 1);
             } else {
-                tft->drawCentreString(caption, drawX + drawW / 2, drawY + drawH / 2 - LH * f_size / 2, 1);
+                int center = drawX + drawW / 2;
+                if (drawH >= 23 && drawW >= 42 && firmwareDrawIcon(opt[i].iconKey, drawX + 13, drawY + drawH / 2, 12, itemColor, BGCOLOR)) {
+                    int chars = (drawW - 30) / (LW * f_size);
+                    caption = caption.substring(0, uiOffset(caption, chars > 0 ? chars : 1));
+                    center += 8;
+                }
+                tft->drawCentreString(caption, center, drawY + drawH / 2 - LH * f_size / 2, 1);
             }
         }
     }
@@ -1365,6 +1380,33 @@ void drawMainMenu(std::vector<MenuOptions> &opt, int index, bool forceFullRedraw
 **                 changed (or always, after a full redraw). Returns true if anything was drawn.
 ***************************************************************************************/
 bool drawStatusIcons(bool reset) {
+#ifdef ML_E32R28T_BATTERY
+    // Reserve the battery area even when the ADC reading is unavailable.
+    // This avoids stale digits and a shifting wifi icon when sensing changes.
+    static int bat = -2;
+    static bool wifi = false;
+    bool changed = false;
+    const int value = getBattery();
+    if (reset || bat != value) {
+        drawBatteryStatus(value < 0 ? 255 : (uint8_t)value, false);
+        bat = value;
+        changed = true;
+    }
+    const bool connected = launcherWifiIsConnected();
+    if (reset || connected != wifi) {
+        if (connected) drawWifiStatus(true);
+        else {
+            int u = (LH * _fp) / 4;
+            if (u < 1) u = 1;
+            const int cx = tftWidth - 5 - (LW * _fp * 4 + 40) - RES - 4 - 3 * u;
+            const int dot = u < 2 ? 2 : u;
+            tft->fillRect(cx - 3 * u - 1, 6, 6 * u + 3, 4 * u + dot + 2, getWallpaperColor());
+        }
+        wifi = connected;
+        changed = true;
+    }
+    return changed;
+#else
     static int bat = 0;
     static bool chg = false;
     static bool wifi = false;
@@ -1388,6 +1430,7 @@ bool drawStatusIcons(bool reset) {
     }
     wifi = _wifi;
     return changed;
+#endif
 }
 /***************************************************************************************
 ** Function name: launcherBootAppShortcuts
@@ -1405,6 +1448,7 @@ std::vector<MenuOptions> &launcherBootAppShortcuts() {
             icon = icon.substring(0, uiOffset(icon, 5));
             icon.toUpperCase();
             shortcuts.push_back({icon, "", [label]() { launcherBootAppByLabel(label.c_str()); }});
+            shortcuts.back().iconKey = app.metadataKey;
         }
         built = true;
     }
@@ -1455,7 +1499,13 @@ int drawBootAppShortcuts(std::vector<MenuOptions> &opt) {
             name = name.substring(0, uiOffset(name, maxNameChars));
         tft->setTextSize(_fm);
         tft->setTextColor(FGCOLOR, BGCOLOR);
-        tft->drawCentreString(name, x + (boxW - 2) / 2, by + boxH / 2 - (LH * _fm) / 2, 1);
+        int center = x + (boxW - 2) / 2;
+        if (boxW >= 54 && firmwareDrawIcon(opt[i].iconKey, x + boxW - 11, by + boxH / 2, 14, FGCOLOR, BGCOLOR)) {
+            int chars = (boxW - 25) / (LW * _fm);
+            name = name.substring(0, uiOffset(name, chars > 0 ? chars : 1));
+            center -= 7;
+        }
+        tft->drawCentreString(name, center, by + boxH / 2 - (LH * _fm) / 2, 1);
 
         if (i < 10) { // Only the first 10 apps have a keyboard digit shortcut (1..9,0)
             String shortcutLabel = (i == 9) ? "0" : String(i + 1);
@@ -1498,6 +1548,32 @@ void drawWifiStatus(bool hasBattery) {
 }
 
 void drawBatteryStatus(uint8_t bat, bool charging) {
+#ifdef ML_E32R28T_BATTERY
+    const bool valid = bat <= 100;
+    const bool low = valid && bat <= 15;
+    const uint16_t color = low ? 0xF800 : FGCOLOR;
+    const uint16_t bg = getWallpaperColor();
+    const int x = tftWidth - 42 - RES;
+    const int height = _fp * LH + 9;
+    // Clean the entire percent area; e.g. 100% -> 9% shouldn't leave digits behind.
+    tft->fillRect(x - LW * _fp * 4 - 3, 7, LW * _fp * 4 + 37, height, bg);
+    tft->drawRoundRect(x, 7, 34, height, 2, color);
+    if (valid && bat) {
+        int fill = (30 * bat + 99) / 100;
+        tft->fillRect(x + 2, 9, fill, height - 4, color);
+    }
+    tft->setTextSize(_fp);
+    tft->setTextColor(color, bg);
+    if (panelHeight() > 140) {
+        const String text = valid ? String(bat) + "%" : String("--%");
+        tft->drawRightString(text, x - 3, 12, 1);
+    }
+    if (low || !valid) {
+        // Persistent low-battery warning; never interrupt a write/flash.
+        tft->drawCentreString(low ? "!" : "?", x + 17, 7 + (height - LH * _fp) / 2, 1);
+    }
+    return;
+#endif
     tft->drawRoundRect(tftWidth - 42 - RES, 7, 34, _fp * LH + 9, 2, FGCOLOR);
     tft->setTextSize(_fp);
     tft->setTextColor(FGCOLOR, BGCOLOR);

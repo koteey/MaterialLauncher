@@ -14,6 +14,7 @@
 #include <SPIFFS.h>
 
 #include "builtin_apps.h"
+#include "firmware_metadata.h"
 #include "powerSave.h"
 #include "ram_profile.h"
 #include "utils.h"
@@ -517,6 +518,15 @@ void loop() {
     if (!sdcardMounted) index = 1; // if SD card is not present, paint SD square grey and auto select OTA
 
     const bool tiny = (panelHeight() < 135) || (panelWidth() < 135);
+    static String installedCategoryFilter;
+    if (!sdcardMounted || (!installedCategoryFilter.isEmpty() && installedCategoryFilter != "0" &&
+                          firmwareCategoryName(installedCategoryFilter).isEmpty()))
+        installedCategoryFilter = "";
+    String categoryCaption = ML_TEXT("Installed categories", "Категории прошивок");
+    if (installedCategoryFilter == "0")
+        categoryCaption = ML_TEXT("Installed: uncategorized", "Без категории");
+    else if (!installedCategoryFilter.isEmpty())
+        categoryCaption = firmwareCategoryName(installedCategoryFilter);
     std::vector<MenuOptions> menuItems = {
 #if !defined(DISABLE_SDCARD_ICON)
         {"SD",
@@ -529,6 +539,23 @@ void loop() {
               : ML_TEXT("Favorite SD binaries", "Избранные прошивки"),
                                          [=]() { loopFavorites(); },
                                          sdcardMounted},
+        {ML_TEXT("CAT", "Кат."),
+                                         categoryCaption,
+                                         []() {
+             std::vector<Option> categoryOptions = {
+                 {ML_TEXT("Filter installed", "Фильтр установленных"), []() {
+                      firmwareChooseCategoryFilter(installedCategoryFilter);
+                  }},
+                 {ML_TEXT("Manage categories", "Управление категориями"), []() {
+                      firmwareManageCategoriesMenu();
+                  }},
+                 {ML_TEXT("Show all installed", "Все установленные"), []() {
+                      installedCategoryFilter = "";
+                  }},
+                 {ML_TEXT("Back", "Назад"), []() {}},
+             };
+             loopOptions(categoryOptions);
+         }, sdcardMounted},
 #endif
 #ifndef DISABLE_OTA
         {"OTA", ML_TEXT("Online Installer", "Установка из сети"), [=]() { ota_function(); }},
@@ -577,6 +604,7 @@ void loop() {
     if (first_loop) RAM_LOG("first-mainMenu-built");
 
     for (const LauncherAppMetadata &app : launcherListInstalledApps()) {
+        if (!installedCategoryFilter.isEmpty() && !firmwareCategoryMatches(app.metadataKey, installedCategoryFilter)) continue;
         String appLabel = app.label;
         String appName = app.name.isEmpty() ? app.label : app.name;
         String appIcon = appName.substring(0, uiOffset(appName, 5));
@@ -593,6 +621,7 @@ void loop() {
              0,
              ALCOLOR}
         );
+        menuItems.back().iconKey = app.metadataKey;
     }
 
     menuItems.push_back(
@@ -753,7 +782,7 @@ void loop() {
             }
             continue;
         }
-#if !defined(E_PAPER_DISPLAY)
+#if !defined(E_PAPER_DISPLAY) && !defined(ML_E32R28T_BATTERY)
         if (animBg && !redraw && !first_loop && tftWidth >= 220 && !isScreenOff) {
             static uint32_t lastAnimMs = 0;
             static uint8_t animStep = 0;

@@ -62,24 +62,48 @@ String encodeFavoriteBinaryPaths(const std::vector<String> &paths) {
     return encoded;
 }
 
+// Only direct BIN children of /favs are managed copies. Never delete an original.
+bool isFavoriteCopy(const String &path) {
+    if (!path.substring(0, 6).equalsIgnoreCase("/favs/")) return false;
+    String name = path.substring(6);
+    String upper = name;
+    upper.toUpperCase();
+    return !name.isEmpty() && name.indexOf('/') < 0 && name.indexOf('\\') < 0 && upper.endsWith(".BIN");
+}
+
 bool copyFavoriteBinaryToFolder(const String &sourcePath, String &favoritePath) {
     if (!setupSdCard() || !SDM.exists(sourcePath)) return false;
-    if (sourcePath.startsWith("/favs/")) {
+    if (isFavoriteCopy(sourcePath)) {
         favoritePath = sourcePath;
         return true;
     }
 
-    if (!SDM.exists("/favs")) SDM.mkdir("/favs");
+    if (!SDM.exists("/favs") && !SDM.mkdir("/favs")) return false;
     String name = sourcePath.substring(sourcePath.lastIndexOf('/') + 1);
-    if (name.isEmpty()) return false;
     favoritePath = "/favs/" + name;
+    if (!isFavoriteCopy(favoritePath)) return false;
+    // Never overwrite another favorite with the same basename.
+    if (SDM.exists(favoritePath)) {
+        displayError(ML_TEXT("Name already exists in /favs", "Имя уже есть в /favs"));
+        return false;
+    }
 
-    if (SDM.exists(favoritePath)) SDM.remove(favoritePath);
     File source = SDM.open(sourcePath, FILE_READ);
-    File destination = SDM.open(favoritePath, FILE_WRITE);
-    if (!source || !destination) {
-        if (source) source.close();
-        if (destination) destination.close();
+    if (!source || source.isDirectory()) {
+        source.close();
+        return false;
+    }
+    // A power loss while copying leaves a non-BIN temporary file, not a broken favorite.
+    String staged;
+    for (int i = 0; i < 16; ++i) {
+        staged = String("/favs/.ml-copy-") + i + ".part";
+        if (!SDM.exists(staged)) break;
+        staged = "";
+    }
+    if (staged.isEmpty()) { source.close(); return false; }
+    File destination = SDM.open(staged, FILE_WRITE);
+    if (!destination) {
+        source.close();
         return false;
     }
 
@@ -95,7 +119,7 @@ bool copyFavoriteBinaryToFolder(const String &sourcePath, String &favoritePath) 
     tft->drawCentreString("to /favs", tftWidth / 2, 24 + LH * _fm, 1);
     tft->drawRect(18, tftHeight / 2, tftWidth - 36, 14, ALCOLOR);
     tft->display();
-    while (source.available()) {
+    while (copied < totalSize) {
         size_t readSize = source.read(buffer, sizeof(buffer));
         if (readSize == 0 || destination.write(buffer, readSize) != readSize) {
             ok = false;
@@ -105,7 +129,7 @@ bool copyFavoriteBinaryToFolder(const String &sourcePath, String &favoritePath) 
         const uint32_t now = launcherMillis();
         if (now - lastDraw >= 80 || copied == totalSize) {
             const int width = tftWidth - 40;
-            const int filled = totalSize == 0 ? width : static_cast<int>((copied * width) / totalSize);
+            const int filled = static_cast<int>((static_cast<uint64_t>(copied) * width) / totalSize);
             tft->fillRect(20, tftHeight / 2 + 2, filled, 10, ALCOLOR);
             tft->display();
             lastDraw = now;
@@ -113,8 +137,10 @@ bool copyFavoriteBinaryToFolder(const String &sourcePath, String &favoritePath) 
         yield();
     }
     source.close();
+    destination.flush();
     destination.close();
-    if (!ok) SDM.remove(favoritePath);
+    ok = ok && copied == totalSize && !SDM.exists(favoritePath) && SDM.rename(staged, favoritePath);
+    if (!ok) SDM.remove(staged);
     if (ok) displayMsg(ML_TEXT("Favorite saved in /favs", "Сохранено в /favs"));
     return ok;
 }
@@ -648,14 +674,64 @@ std::vector<LauncherSavedWifiNetwork> getSavedWifiNetworks() {
     return result;
 }
 
-std::vector<String> getFavoriteBinaryPaths() {
-    String stored = lnvs::getString("launcher", kFavoriteBinaryPathsKey, 511);
-    return parseFavoriteBinaryPaths(stored);
+// Legacy launchers stored a newline list in an NVS string. Keep old external
+// references visible, but /favs itself is the durable source of truth for copies.
+// NVS strings can be 4095 bytes; the former 511-byte read cap hid every entry.
+static std::vector<String> legacyFavoritePaths() {
+    return parseFavoriteBinaryPaths(lnvs::getString("launcher", kFavoriteBinaryPathsKey, 4095));
+}
+
+bool getFavoriteBinaryPage(
+    size_t offset, size_t limit, const std::function<bool(const String &)> &matches,
+    std::vector<String> &entries, size_t &total
+) {
+    entries.clear();
+    total = 0;
+    if (!setupSdCard()) return false;
+    auto collect = [&](const String &path) {
+        if (matches && !matches(path)) return;
+        if (total >= offset && total - offset < limit) entries.push_back(path);
+        ++total;
+    };
+    if (SDM.exists("/favs")) {
+        File dir = SDM.open("/favs", FILE_READ);
+        if (!dir || !dir.isDirectory()) return false;
+        bool isDir = false;
+        for (String name = dir.getNextFileName(&isDir); !name.isEmpty(); name = dir.getNextFileName(&isDir)) {
+            if (!isDir) {
+                String path = "/favs/" + name.substring(name.lastIndexOf('/') + 1);
+                if (isFavoriteCopy(path)) collect(path);
+            }
+            yield();
+        }
+        dir.close();
+    }
+    // Older builds could point at original files outside /favs. Don't move or
+    // delete them; show each surviving unique reference alongside the copies.
+    const std::vector<String> legacy = legacyFavoritePaths();
+    for (size_t i = 0; i < legacy.size(); ++i) {
+        const String &path = legacy[i];
+        if (isFavoriteCopy(path) || !path.startsWith("/")) continue;
+        String upper = path;
+        upper.toUpperCase();
+        if (!upper.endsWith(".BIN")) continue;
+        bool duplicate = false;
+        for (size_t j = 0; j < i; ++j) {
+            if (legacy[j].equalsIgnoreCase(path)) { duplicate = true; break; }
+        }
+        if (duplicate) continue;
+        File entry = SDM.open(path, FILE_READ);
+        if (entry && !entry.isDirectory()) collect(path);
+        entry.close();
+        yield();
+    }
+    return true;
 }
 
 bool isFavoriteBinaryPath(const String &path) {
-    for (const String &favoritePath : getFavoriteBinaryPaths()) {
-        if (favoritePath == path) return true;
+    if (isFavoriteCopy(path) && setupSdCard() && SDM.exists(path)) return true;
+    for (const String &favoritePath : legacyFavoritePaths()) {
+        if (favoritePath.equalsIgnoreCase(path)) return true;
     }
     return false;
 }
@@ -664,32 +740,26 @@ bool addFavoriteBinaryPath(const String &path) {
     String normalized = path;
     normalized.trim();
     if (normalized.isEmpty()) return false;
-
-    std::vector<String> paths = getFavoriteBinaryPaths();
     String favoritePath;
-    if (!copyFavoriteBinaryToFolder(normalized, favoritePath)) return false;
-
-    for (String &savedPath : paths) {
-        if (savedPath == normalized || savedPath == favoritePath) {
-            savedPath = favoritePath;
-            return saveFavoriteBinaryPaths(paths);
-        }
-    }
-    paths.push_back(favoritePath);
-    return saveFavoriteBinaryPaths(paths);
+    return copyFavoriteBinaryToFolder(normalized, favoritePath);
 }
 
 bool removeFavoriteBinaryPath(const String &path) {
-    std::vector<String> paths = getFavoriteBinaryPaths();
+    // Drop matching legacy references before deleting a managed copy. External
+    // legacy references are removed only from metadata, never from their origin.
+    const std::vector<String> paths = legacyFavoritePaths();
     std::vector<String> kept;
     bool removed = false;
     for (const String &favoritePath : paths) {
-        if (favoritePath == path) removed = true;
+        if (favoritePath.equalsIgnoreCase(path)) removed = true;
         else kept.push_back(favoritePath);
     }
-    if (!removed) return true;
-    if (path.startsWith("/favs/") && setupSdCard() && SDM.exists(path)) SDM.remove(path);
-    return saveFavoriteBinaryPaths(kept);
+    if (removed && !saveFavoriteBinaryPaths(kept)) return false;
+    if (isFavoriteCopy(path)) {
+        if (!setupSdCard()) return false;
+        if (SDM.exists(path) && !SDM.remove(path)) return false;
+    }
+    return true;
 }
 
 bool getKeyBinding(const String &key, String &outPath) {
@@ -1371,8 +1441,9 @@ void chargeMode() {
     unsigned long tmp = 0;
     while (!check(SelPress)) {
         if (launcherMillis() - tmp > 5000) {
+            int battery = getBattery();
             displayRedStripe(
-                String(getBattery()) + (isCharging() ? " % CHG" : " %"),
+                (battery < 0 ? String("?") : String(battery)) + (isCharging() ? " % CHG" : " %"),
                 getComplementaryColor(BGCOLOR),
                 ALCOLOR,
                 false

@@ -12,6 +12,7 @@ struct LauncherAppMetadata {
     String spiffsLabel;
     String appNum;     // CRC32 8-char hash of SD filepath (e.g. "a1b2c3d4")
     String sourceFile; // file name it was installed from (NVS "p_<label>"), not user-editable
+    String metadataKey; // shared SD category/icon identity, independent of display name
 };
 
 std::vector<LauncherAppMetadata> launcherLoadAppRegistry();

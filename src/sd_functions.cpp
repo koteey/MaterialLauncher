@@ -2,6 +2,8 @@
 #include "app_registry.h"
 #include "backup_manager.h"
 #include "display.h"
+#include "firmware_metadata.h"
+#include "firmware_icon.h"
 #include "esp_log.h"
 #include "idf/idf_update.h"
 #include "idf/launcher_platform.h"
@@ -610,114 +612,104 @@ void loopFavorites() {
         return;
     }
 
-    std::vector<String> paths = getFavoriteBinaryPaths();
-    for (const String &path : paths) {
-        if (!path.startsWith("/favs/") && SDM.exists(path)) addFavoriteBinaryPath(path);
-    }
-    paths = getFavoriteBinaryPaths();
-    File favoritesDir = SDM.open("/favs");
-    if (favoritesDir && favoritesDir.isDirectory()) {
-        File entry = favoritesDir.openNextFile();
-        while (entry) {
-            if (!entry.isDirectory()) {
-                String entryName = entry.name();
-                String path = entryName.startsWith("/") ? entryName : String("/favs/") + entryName;
-                String upper = path;
-                upper.toUpperCase();
-                if (upper.endsWith(".BIN")) {
-                    bool known = false;
-                    for (const String &savedPath : paths) {
-                        if (savedPath == path) {
-                            known = true;
-                            break;
-                        }
-                    }
-                    if (!known) {
-                        addFavoriteBinaryPath(path);
-                        paths.push_back(path);
-                    }
-                }
-            }
-            entry.close();
-            entry = favoritesDir.openNextFile();
-        }
-        favoritesDir.close();
-    }
     bool inFavFolder = true;
+    String categoryFilter;
+    size_t page = 0;
     int index = 0;
-    bool redraw = true;
-    bool first_loop = true;
-
     while (inFavFolder && !returnToMenu) {
-        paths = getFavoriteBinaryPaths();
+        // Keep the grid at a readable size and bound heap use, even with thousands
+        // of BINs. The directory is scanned for count, but only one page is held.
+        const size_t pageSize = tftHeight >= 195 ? 5 : 2;
+        size_t total = 0;
+        std::vector<String> entries;
+        if (!getFavoriteBinaryPage(
+                page * pageSize, pageSize,
+                [&](const String &path) {
+                    return categoryFilter.isEmpty() || firmwareCategoryMatches(path, categoryFilter);
+                },
+                entries, total
+            )) {
+            displayError(ML_TEXT("Can't read /favs", "Не удалось прочитать /favs"));
+            break;
+        }
+        const size_t pages = total == 0 ? 1 : (total - 1) / pageSize + 1;
+        if (page >= pages) {
+            // Removing the final entry on the last page must return to a valid page.
+            page = pages - 1;
+            index = 0;
+            continue;
+        }
         std::vector<MenuOptions> favTiles;
-        for (const String &path : paths) {
-            if (!SDM.exists(path)) continue;
+        favTiles.reserve(entries.size() + 4);
+        for (const String &path : entries) {
             String fileName = path.substring(path.lastIndexOf('/') + 1);
             String cardTitle = fileName;
             int dot = cardTitle.lastIndexOf('.');
             if (dot > 0) cardTitle = cardTitle.substring(0, dot);
-            if (cardTitle.length() > 9) cardTitle = cardTitle.substring(0, uiOffset(cardTitle, 9));
+            cardTitle = cardTitle.substring(0, uiOffset(cardTitle, 9));
             cardTitle.toUpperCase();
 
-            String szStr = "";
-            File f = SDM.open(path, FILE_READ);
-            if (f) {
-                size_t sz = f.size();
-                f.close();
-                if (sz >= 1048576) szStr = String(sz / 1048576.0f, 1) + "M";
-                else szStr = String(sz / 1024) + "K";
-            }
-
-            favTiles.push_back(
-                {cardTitle,
-                 szStr.isEmpty() ? fileName : szStr,
-                 [path, &inFavFolder]() {
-                     std::vector<Option> actions = {
-                         {ML_TEXT("Flash & Run",     "Прошить и запустить"),  [path]() { updateFromSD(path); }},
-                         {ML_TEXT("Remove Favorite", "Убрать из избранного"),
-                          [path]() { removeFavoriteBinaryPath(path); }                                        },
-                         {ML_TEXT("Back",            "Назад"),                []() {}                         }
-                     };
-                     loopOptions(actions, false);
-                 },
-                 true,
-                 false,
-                 0,
-                 0,
-                 0,
-                 0,
-                 ALCOLOR}
+            favTiles.emplace_back(
+                cardTitle, fileName,
+                [path]() {
+                    String key = firmwareMetadataKey(path);
+                    std::vector<Option> actions = {
+                        {ML_TEXT("Flash & Run", "Прошить и запустить"), [path]() { updateFromSD(path); }},
+                        {ML_TEXT("Category", "Категория"), [path]() { firmwareAssignCategoryMenu(path); }},
+                        {ML_TEXT("SVG icon", "SVG-иконка"), [key]() { firmwareChooseIcon(key); }}
+                    };
+                    if (firmwareHasIcon(key)) actions.push_back({
+                        ML_TEXT("Remove SVG icon", "Убрать SVG-иконку"),
+                        [key]() { firmwareRemoveIcon(key); }
+                    });
+                    actions.push_back({
+                        ML_TEXT("Remove Favorite", "Убрать из избранного"),
+                        [path]() {
+                            if (!removeFavoriteBinaryPath(path)) {
+                                displayError(ML_TEXT("Remove failed", "Ошибка удаления"));
+                            }
+                        }
+                    });
+                    actions.push_back({ML_TEXT("Back", "Назад"), []() {}});
+                    loopOptions(actions, false);
+                },
+                true, false, 0, 0, 0, 0, ALCOLOR
             );
+            favTiles.back().iconKey = firmwareMetadataKey(path);
         }
-
-        favTiles.push_back(
-            {"< BACK",
-             "Return to Menu",
-             [&inFavFolder]() { inFavFolder = false; },
-             true,
-             false,
-             0,
-             0,
-             0,
-             0,
-             DARKGREY}
+        String filterName = categoryFilter.isEmpty()
+                                ? ML_TEXT("All", "Все")
+                                : (categoryFilter == "0" ? ML_TEXT("No category", "Без категории")
+                                                          : firmwareCategoryName(categoryFilter));
+        if (filterName.isEmpty()) filterName = ML_TEXT("Category", "Категория");
+        favTiles.emplace_back(
+            ML_TEXT("CAT", "Кат."),
+            total == 0 ? String(ML_TEXT("Empty: ", "Пусто: ")) + filterName : filterName,
+            [&]() { if (firmwareChooseCategoryFilter(categoryFilter)) { page = 0; index = 0; } }
         );
-
-        if (favTiles.size() <= 1) {
-            displayError(ML_TEXT("No favorites in /favs", "В /favs пока пусто"));
-            return;
-        }
-
+        String pageText = String(static_cast<unsigned long>(page + 1)) + "/" +
+                          String(static_cast<unsigned long>(pages));
+        favTiles.emplace_back(
+            "< " + pageText, ML_TEXT("Previous page", "Предыдущая страница"),
+            [&]() { if (page > 0) { --page; index = 0; } },
+            page > 0
+        );
+        favTiles.emplace_back(
+            pageText + " >", ML_TEXT("Next page", "Следующая страница"),
+            [&]() { if (page + 1 < pages) { ++page; index = 0; } },
+            page + 1 < pages
+        );
+        favTiles.emplace_back(
+            ML_TEXT("BACK", "Назад"), ML_TEXT("Return to Menu", "В главное меню"),
+            [&]() { inFavFolder = false; }, true, false, 0, 0, 0, 0, DARKGREY
+        );
         if (index >= static_cast<int>(favTiles.size())) index = static_cast<int>(favTiles.size()) - 1;
         if (index < 0) index = 0;
 
-        drawMainMenu(favTiles, index, redraw || first_loop);
-        redraw = false;
-        first_loop = false;
-        tft->display(false);
-
-        while (!redraw && inFavFolder && !returnToMenu) {
+        drawMainMenu(favTiles, index, true);
+        bool rebuild = false;
+        uint32_t lastStatus = launcherMillis();
+        while (!rebuild && inFavFolder && !returnToMenu) {
             if (touchPoint.pressed) {
                 int touched = -1;
                 for (size_t i = 0; i < favTiles.size(); ++i) {
@@ -728,32 +720,37 @@ void loopFavorites() {
                 }
                 touchPoint.Clear();
                 if (touched >= 0) {
-                    if (touched == index) {
+                    // Page/category controls respond to one tap; firmware cards
+                    // retain the familiar select-then-open behavior.
+                    if (touched == index || static_cast<size_t>(touched) >= entries.size()) {
                         favTiles[touched].action();
-                        redraw = true;
-                    } else {
-                        index = touched;
-                        drawMainMenu(favTiles, index, false);
+                        rebuild = true;
+                        break;
                     }
-                    break;
+                    index = touched;
+                    drawMainMenu(favTiles, index, false);
                 }
             }
             if (check(PrevPress)) {
-                index = (index == 0) ? (favTiles.size() - 1) : (index - 1);
+                index = index == 0 ? favTiles.size() - 1 : index - 1;
                 drawMainMenu(favTiles, index, false);
             }
             if (check(NextPress)) {
-                index = (index + 1 >= static_cast<int>(favTiles.size())) ? 0 : (index + 1);
+                index = index + 1 >= static_cast<int>(favTiles.size()) ? 0 : index + 1;
                 drawMainMenu(favTiles, index, false);
             }
             if (check(SelPress)) {
                 favTiles[index].action();
-                redraw = true;
+                rebuild = true;
                 break;
             }
             if (check(EscPress) || check(webEscPress)) {
                 inFavFolder = false;
                 break;
+            }
+            if (launcherMillis() - lastStatus >= 3000) {
+                lastStatus = launcherMillis();
+                if (drawStatusIcons(false)) tft->display(false);
             }
             vTaskDelay(pdMS_TO_TICKS(25));
         }

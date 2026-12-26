@@ -321,7 +321,7 @@ static void handlePartitionCommand(const std::vector<String> &tokens) {
             launcherConsolePrintln("ERR partition not found");
             return;
         }
-        if (entry->isFactoryOrTestApp()) {
+        if (launcherPartitionIsProtectedApp(*entry) || (entry->isData() && entry->subtype <= 5)) {
             launcherConsolePrintln("ERR cannot delete the Launcher partition");
             return;
         }
@@ -338,7 +338,7 @@ static void handlePartitionCommand(const std::vector<String> &tokens) {
     if (sub.equalsIgnoreCase("deleteall")) {
         std::vector<uint32_t> toRemove;
         for (const auto &entry : table.entries) {
-            if (entry.isOtaApp()) toRemove.push_back(entry.offset);
+            if (launcherPartitionIsReplaceableApp(entry)) toRemove.push_back(entry.offset);
         }
         for (uint32_t offset : toRemove) launcherPartitionRemoveEntryByOffset(table, offset);
         launcherPartitionRemoveInstallDataPartitions(table, true);
@@ -361,6 +361,10 @@ static void handlePartitionCommand(const std::vector<String> &tokens) {
         LauncherPartitionEntry *entry = launcherPartitionFindByLabel(table, tokens[2].c_str());
         if (!entry) {
             launcherConsolePrintln("ERR partition not found");
+            return;
+        }
+        if (launcherPartitionIsProtectedApp(*entry) || (entry->isData() && entry->subtype <= 5)) {
+            launcherConsolePrintln("ERR protected partition");
             return;
         }
         entry->offset = parseNumber(tokens[3]);

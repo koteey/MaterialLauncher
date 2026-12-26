@@ -11,7 +11,7 @@ loading and charging can shift the indicated level. The board does not
 expose a digital charging status or reliable battery-presence signal;
 do not infer charging from voltage jumps. A missing cell may still give a
 plausible voltage while USB is connected. Invalid readings display "--".
-A red battery and "!" at 15% or below are a visual low-charge warning only,
+The red gauge at 15% or below is a visual low-charge warning only,
 not a substitute for cell undervoltage protection.
 
 Official documentation:

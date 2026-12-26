@@ -584,7 +584,7 @@ void progressHandler(size_t progress, size_t total) {
         tft->setTextSize(_fm);
         tft->setTextColor(ALCOLOR);
         tft->fillRoundRect(6, 6, tftWidth - 12, tftHeight - 12, 5, BGCOLOR);
-        tft->drawCentreString("Material Launcher v2", tftWidth / 2, panelHeight() > 200 ? 20 : 10, 1);
+        tft->drawCentreString("Material Launcher v3", tftWidth / 2, panelHeight() > 200 ? 20 : 10, 1);
         tft->drawRoundRect(5, 5, tftWidth - 10, tftHeight - 10, 5, FGCOLOR);
         if (prog_handler == 1) {
             tft->drawRect(18, tftHeight - 28, tftWidth - 36, 17, ALCOLOR);
@@ -1357,15 +1357,8 @@ void drawMainMenu(std::vector<MenuOptions> &opt, int index, bool forceFullRedraw
     tft->fillRect(10, tftHeight - (6 + LH * _fp), tftWidth - 20, LH * _fp, wallBg);
     tft->drawCentreString(opt[index].text, tftWidth / 2, tftHeight - (6 + LH * _fp), 1);
     if (fullRedraw) {
-        // Draw Launcher version and battery value
-        if (panelHeight() < 200)
-            tft->drawString(
-                webUiRunning ? "Material Launcher v2 [WEB ON]" : "Material Launcher v2", 12 + RES, 12
-            );
-        else
-            tft->drawString(
-                webUiRunning ? "Material Launcher v2 [WEB ON]" : "Material Launcher v2", 12 + RES, 12
-            );
+        tft->setTextSize(1);
+        tft->drawString(webUiRunning ? "ML v3 WEB" : (tftWidth < 300 ? "ML v3" : "Material Launcher v3"), 12 + RES, 12);
         tft->setTextSize(maxIconTextSize);
         drawDeviceBorder();
         TouchFooter();
@@ -1551,27 +1544,21 @@ void drawBatteryStatus(uint8_t bat, bool charging) {
 #ifdef ML_E32R28T_BATTERY
     const bool valid = bat <= 100;
     const bool low = valid && bat <= 15;
-    const uint16_t color = low ? 0xF800 : FGCOLOR;
     const uint16_t bg = getWallpaperColor();
-    const int x = tftWidth - 42 - RES;
-    const int height = _fp * LH + 9;
-    // Clean the entire percent area; e.g. 100% -> 9% shouldn't leave digits behind.
-    tft->fillRect(x - LW * _fp * 4 - 3, 7, LW * _fp * 4 + 37, height, bg);
-    tft->drawRoundRect(x, 7, 34, height, 2, color);
+    const uint16_t color = !valid ? DARKGREY : low ? 0xFA49 : bat <= 30 ? 0xFD85 : 0x35D2;
+    const int x = tftWidth - 41 - RES;
+    const int batteryY = 12 + LH * _fp / 2;
+    tft->fillRect(x - LW * _fp * 4 - 4, 6, LW * _fp * 4 + 39, LH * _fp + 12, bg);
+    tft->drawRoundRect(x, batteryY - 7, 28, 14, 4, valid ? FGCOLOR : color);
+    tft->fillRoundRect(x + 29, batteryY - 3, 3, 6, 1, FGCOLOR);
     if (valid && bat) {
-        int fill = (30 * bat + 99) / 100;
-        tft->fillRect(x + 2, 9, fill, height - 4, color);
+        int width = (24 * bat + 99) / 100;
+        tft->fillRoundRect(x + 2, batteryY - 5, width, 10, width < 4 ? 0 : 2, color);
     }
     tft->setTextSize(_fp);
-    tft->setTextColor(color, bg);
-    if (panelHeight() > 140) {
-        const String text = valid ? String(bat) + "%" : String("--%");
-        tft->drawRightString(text, x - 3, 12, 1);
-    }
-    if (low || !valid) {
-        // Persistent low-battery warning; never interrupt a write/flash.
-        tft->drawCentreString(low ? "!" : "?", x + 17, 7 + (height - LH * _fp) / 2, 1);
-    }
+    tft->setTextColor(low ? color : FGCOLOR, bg);
+    if (panelHeight() > 140)
+        tft->drawRightString(valid ? String(bat) + "%" : String("--%"), x - 4, 12, 1);
     return;
 #endif
     tft->drawRoundRect(tftWidth - 42 - RES, 7, 34, _fp * LH + 9, 2, FGCOLOR);

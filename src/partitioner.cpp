@@ -301,9 +301,7 @@ const char *dataSubtypeName(uint8_t subtype) {
 }
 
 bool isProtectedPartition(const LauncherPartitionEntry &entry) {
-    const esp_partition_t *running = esp_ota_get_running_partition();
-    if (running && running->address == entry.offset) return true;
-    if (entry.isFactoryOrTestApp()) return true;
+    if (launcherPartitionIsProtectedApp(entry)) return true;
     if (entry.type == 0x01 && entry.subtype <= 0x05) return true;
     return false;
 }
@@ -781,7 +779,7 @@ void partList() {
         std::vector<Option> partitionOptions;
         partitionOptions.push_back({ML_TEXT("* Partition Scheme", "* Схема разделов"), []() { yield(); }});
         for (const LauncherPartitionEntry &entry : table.entries) {
-            if (entry.offset < 0x10000) continue; // Don't show system partitions
+            if (entry.offset < 0x10000 || launcherPartitionIsProtectedApp(entry)) continue;
             launcherConsolePrintf(
                 "%s label=%s type=%s subtype=%s offset=%s size=%s (%s)\n",
                 isProtectedPartition(entry) ? "*" : " ",

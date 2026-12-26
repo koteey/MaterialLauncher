@@ -10,5 +10,5 @@ bool firmwareCategoryMatches(const String &sourcePath, const String &filter);
 // Filter: "" = all, "0" = uncategorized, otherwise persistent category ID.
 bool firmwareChooseCategoryFilter(String &filter);
 bool firmwareNormalizeCategoryFilter(String &filter);
+bool firmwareSetCategory(const String &path, const String &id);
 void firmwareAssignCategoryMenu(const String &sourcePath);
-void firmwareManageCategoriesMenu();

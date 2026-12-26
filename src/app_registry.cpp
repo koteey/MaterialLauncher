@@ -8,6 +8,7 @@
 #include "mykeyboard.h"
 #include "nvs_helpers.h"
 #include "settings.h"
+#include "sd_functions.h"
 #include "ui_text.h"
 #include "utils.h"
 #include <algorithm>
@@ -182,7 +183,7 @@ bool confirmAppDelete(const String &title) {
 }
 
 bool isBootableOtaEntry(const LauncherPartitionEntry &entry) {
-    if (!entry.isOtaApp()) return false;
+    if (!entry.isOtaApp() || launcherPartitionIsProtectedApp(entry)) return false;
     uint8_t firstByte = 0;
     return esp_flash_read(nullptr, &firstByte, entry.offset, 1) == ESP_OK &&
            firstByte == ESP_IMAGE_HEADER_MAGIC;
@@ -192,6 +193,10 @@ void normalizeOtaSubtypes(LauncherPartitionTable &table) {
     uint8_t nextSubtype = ESP_PARTITION_SUBTYPE_APP_OTA_0;
     for (LauncherPartitionEntry &entry : table.entries) {
         if (!entry.isOtaApp()) continue;
+        if (launcherPartitionIsProtectedApp(entry)) {
+            nextSubtype = entry.subtype + 1;
+            continue;
+        }
         entry.subtype = nextSubtype++;
     }
 }
@@ -503,7 +508,7 @@ bool launcherBootAppByLabel(const char *label) {
     }
 
     const LauncherPartitionEntry *entry = launcherPartitionFindByLabel(table, label);
-    if (!entry || !entry->isOtaApp()) return reportAppNotFound();
+    if (!entry || !isBootableOtaEntry(*entry)) return reportAppNotFound();
 
     if (!launcherPartitionSetOtaBoot(table, entry->subtype, &error)) {
         return reportStepFailed(error, "Boot set failed");
@@ -533,7 +538,7 @@ bool launcherDeleteAppByLabel(const char *label) {
     int appIndex = -1;
     LauncherPartitionEntry appEntry;
     for (size_t i = 0; i < table.entries.size(); ++i) {
-        if (strcmp(table.entries[i].label, label) == 0 && table.entries[i].isOtaApp()) {
+        if (strcmp(table.entries[i].label, label) == 0 && isBootableOtaEntry(table.entries[i])) {
             appIndex = static_cast<int>(i);
             appEntry = table.entries[i];
             break;
@@ -566,10 +571,12 @@ bool launcherDeleteAppByLabel(const char *label) {
             };
             displayRedStripe((String("Backup data for ") + appName + "?").c_str());
             loopOptions(opts);
-            if (choice == 2) return false;
+            if (choice < 0 || choice == 2) return false;
             if (choice == 0) {
-                if (!backupAllPartitionsForApp(appNum))
+                if (!backupAllPartitionsForApp(appNum)) {
                     displayError(ML_TEXT("Backup failed", "Ошибка копирования"));
+                    return false;
+                }
             }
         }
     }
@@ -613,6 +620,10 @@ bool launcherDeleteAppByLabel(const char *label) {
 
     displayRedStripe(ML_TEXT("Removing firmware", "Удаление прошивки"));
     for (const LauncherPartitionEntry &removed : removedEntries) {
+        if (launcherPartitionIsProtected(removed))
+            return reportStepFailed(String(), ML_TEXT("Protected partition", "Защищённый раздел"));
+    }
+    for (const LauncherPartitionEntry &removed : removedEntries) {
         esp_err_t err = esp_flash_erase_region(nullptr, removed.offset, removed.size);
         if (err != ESP_OK) {
             launcherConsolePrintf(
@@ -642,8 +653,16 @@ bool launcherDeleteAppByLabel(const char *label) {
     return releaseHeapObjectsAndReboot();
 }
 
+static bool canManageInstalledApp(const char *label) {
+    if (!label || !label[0]) return false;
+    LauncherPartitionTable table;
+    if (!launcherPartitionReadCurrent(table)) return false;
+    const auto *entry = launcherPartitionFindByLabel(table, label);
+    return entry && isBootableOtaEntry(*entry);
+}
+
 bool launcherRenameAppByLabel(const char *label) {
-    if (!label || !label[0]) return reportAppNotFound();
+    if (!canManageInstalledApp(label)) return reportAppNotFound();
 
     String appLabel = String(label);
     String currentName = loadAppNameForLabel(label);
@@ -702,7 +721,7 @@ static void restoreLastDataForApp(const String &appNum) {
 }
 
 void launcherShowAppActions(const char *label) {
-    if (!label || !label[0]) {
+    if (!canManageInstalledApp(label)) {
         displayError(ML_TEXT("App not found", "Приложение не найдено"));
         return;
     }
@@ -718,8 +737,9 @@ void launcherShowAppActions(const char *label) {
          [appLabel]() { launcherRenameAppByLabel(appLabel.c_str()); }},
     };
 
+    BackupInstallInfo backup;
     if (!appNum.isEmpty()) {
-        BackupInstallInfo backup = loadInstalledFromConfig(appNum);
+        backup = loadInstalledFromConfig(appNum);
         if (!backup.partitions.empty()) {
             appOptions.push_back({ML_TEXT("Backup Data", "Сохранить данные"), [appNum]() {
                                       showAppBackupMenu(appNum);
@@ -732,7 +752,26 @@ void launcherShowAppActions(const char *label) {
         }
     }
 
-    const String metaKey = loadMetadataKeyForLabel(label, loadSourceFileForLabel(label), appNum);
+    const String source = loadSourceFileForLabel(label);
+    const String metaKey = loadMetadataKeyForLabel(label, source, appNum);
+    const String original = backup.sdFilepath;
+    appOptions.push_back({ML_TEXT("Add to Favorites", "В избранное"), [original, source]() {
+        if (!setupSdCard()) { displayError(ML_TEXT("SD unavailable", "SD недоступна")); return; }
+        String path = original;
+        if (!path.startsWith("/") || !SDM.exists(path)) {
+            if (source.isEmpty()) path = "";
+            else if (SDM.exists(String("/favs/") + source)) {
+                displayMsg(ML_TEXT("Already in favorites", "Уже в избранном"));
+                return;
+            } else path = String("/") + source;
+        }
+        if (path.isEmpty() || !SDM.exists(path)) {
+            displayError(ML_TEXT("Original BIN missing on SD", "Исходный BIN не найден на SD"));
+            return;
+        }
+        if (path.startsWith("/favs/")) displayMsg(ML_TEXT("Already in favorites", "Уже в избранном"));
+        else if (!addFavoriteBinaryPath(path)) displayError(ML_TEXT("Favorite not saved", "Не удалось добавить"));
+    }});
     appOptions.push_back({ML_TEXT("Category", "Категория"), [metaKey]() {
                               firmwareAssignCategoryMenu(metaKey);
                           }});

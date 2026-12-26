@@ -2,6 +2,7 @@
 #include <globals.h>
 
 #include "display.h"
+#include "firmware_metadata.h"
 #include "esp_ota_ops.h"
 #include "idf/idf_wifi.h"
 #include "idf/launcher_platform.h"
@@ -14,7 +15,6 @@
 #include <SPIFFS.h>
 
 #include "builtin_apps.h"
-#include "firmware_metadata.h"
 #include "powerSave.h"
 #include "ram_profile.h"
 #include "utils.h"
@@ -518,15 +518,9 @@ void loop() {
     if (!sdcardMounted) index = 1; // if SD card is not present, paint SD square grey and auto select OTA
 
     const bool tiny = (panelHeight() < 135) || (panelWidth() < 135);
-    static String installedCategoryFilter;
-    if (!sdcardMounted || (!installedCategoryFilter.isEmpty() && installedCategoryFilter != "0" &&
-                          firmwareCategoryName(installedCategoryFilter).isEmpty()))
-        installedCategoryFilter = "";
-    String categoryCaption = ML_TEXT("Installed categories", "Категории прошивок");
-    if (installedCategoryFilter == "0")
-        categoryCaption = ML_TEXT("Installed: uncategorized", "Без категории");
-    else if (!installedCategoryFilter.isEmpty())
-        categoryCaption = firmwareCategoryName(installedCategoryFilter);
+    static String installedFilter;
+    if (!sdcardMounted) installedFilter = "";
+    firmwareNormalizeCategoryFilter(installedFilter);
     std::vector<MenuOptions> menuItems = {
 #if !defined(DISABLE_SDCARD_ICON)
         {"SD",
@@ -539,23 +533,6 @@ void loop() {
               : ML_TEXT("Favorite SD binaries", "Избранные прошивки"),
                                          [=]() { loopFavorites(); },
                                          sdcardMounted},
-        {ML_TEXT("CAT", "Кат."),
-                                         categoryCaption,
-                                         []() {
-             std::vector<Option> categoryOptions = {
-                 {ML_TEXT("Filter installed", "Фильтр установленных"), []() {
-                      firmwareChooseCategoryFilter(installedCategoryFilter);
-                  }},
-                 {ML_TEXT("Manage categories", "Управление категориями"), []() {
-                      firmwareManageCategoriesMenu();
-                  }},
-                 {ML_TEXT("Show all installed", "Все установленные"), []() {
-                      installedCategoryFilter = "";
-                  }},
-                 {ML_TEXT("Back", "Назад"), []() {}},
-             };
-             loopOptions(categoryOptions);
-         }, sdcardMounted},
 #endif
 #ifndef DISABLE_OTA
         {"OTA", ML_TEXT("Online Installer", "Установка из сети"), [=]() { ota_function(); }},
@@ -604,7 +581,7 @@ void loop() {
     if (first_loop) RAM_LOG("first-mainMenu-built");
 
     for (const LauncherAppMetadata &app : launcherListInstalledApps()) {
-        if (!installedCategoryFilter.isEmpty() && !firmwareCategoryMatches(app.metadataKey, installedCategoryFilter)) continue;
+        if (!installedFilter.isEmpty() && !firmwareCategoryMatches(app.metadataKey, installedFilter)) continue;
         String appLabel = app.label;
         String appName = app.name.isEmpty() ? app.label : app.name;
         String appIcon = appName.substring(0, uiOffset(appName, 5));
@@ -818,13 +795,24 @@ void loop() {
                 first_loop = 1;
             }
             drawMainMenu(menuItems, index, first_loop);
+            if (first_loop && sdcardMounted && tftWidth >= 240) {
+                String label = installedFilter.isEmpty() ? ML_TEXT("All", "Все")
+                    : installedFilter == "0" ? String(ML_TEXT("None", "Без кат.")) : firmwareCategoryName(installedFilter);
+                int x = tftWidth - 157;
+                tft->fillRoundRect(x, 5, 65, 20, 6, BGCOLOR);
+                tft->setTextColor(FGCOLOR, BGCOLOR);
+                tft->setTextSize(1);
+                tft->drawString(label.substring(0, uiOffset(label, 8)), x + 5, 11);
+                tft->fillTriangle(x+54, 13, x+60, 13, x+57, 17, FGCOLOR);
+                tft->display(false);
+            }
             redraw = false;
             LongPress = false;
             returnToMenu = false;
             tft->display(false);
             if (first_loop) {
                 first_loop = false;
-                launcherDelayMs(350);
+                launcherDelayMs(70);
                 resetGlobals(); // avoid leaking command after menu is shown
             }
         }
@@ -847,6 +835,11 @@ void loop() {
 #endif
         if (touchPoint.pressed) {
             if (touchPoint.y < (LH * _fp + 20)) {
+                if (sdcardMounted && tftWidth >= 240 && touchPoint.x >= tftWidth - 159 && touchPoint.x < tftWidth - 88) {
+                    resetGlobals();
+                    firmwareChooseCategoryFilter(installedFilter);
+                    return;
+                }
                 const uint32_t now = launcherMillis();
                 if (launcherTitleTapStarted == 0 || now - launcherTitleTapStarted > 3000) {
                     launcherTitleTaps = 0;
@@ -870,7 +863,7 @@ void loop() {
             for (auto item : menuItems) {
                 if (item.contain(touchPoint.x, touchPoint.y)) {
                     resetGlobals();
-                    if (i == index) {
+                    if (i == index || item.name == "FAV") {
                         item.action();
                         tft->drawPixel(0, 0, 0);
                         tft->fillScreen(BGCOLOR);

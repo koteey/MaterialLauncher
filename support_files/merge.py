@@ -39,7 +39,12 @@ part_bin = build_dir / "partitions.bin"
 app_bin  = build_dir / "firmware.bin"
 
 
-out_bin = proj_dir / ("MateralLauncherDev-v2.bin" if pioenv == "CYD-2432S028" else f"Launcher-{pioenv}.bin")
+out_name = (
+    "MateralLauncherDev-v3.bin"
+    if pioenv == "LCDWIKI-E32R28T"
+    else ("MateralLauncherDev-v2.bin" if pioenv == "CYD-2432S028" else f"Launcher-{pioenv}.bin")
+)
+out_bin = proj_dir / out_name
 
 # Esptool from PlatformIO + Python executable
 esptool_pkg = senv.PioPlatform().get_package_dir("tool-esptoolpy")

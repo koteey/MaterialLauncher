@@ -20,3 +20,32 @@ inline int e32r28tBatteryPercent(uint32_t mv) {
     }
     return 100;
 }
+
+// Reject isolated load spikes. Commit sustained changes directly, without
+// a slow countdown after USB is unplugged. Use hysteresis near SOC boundaries.
+struct BatteryEstimate {
+    uint16_t readings[5]{};
+    unsigned cursor = 0, count = 0, invalid = 0;
+    int shown = -1;
+    int update(uint32_t mv) {
+        if (e32r28tBatteryPercent(mv) < 0) {
+            if (++invalid >= 3) { count = cursor = 0; shown = -1; }
+            return shown;
+        }
+        invalid = 0;
+        readings[cursor] = mv;
+        cursor = (cursor + 1) % 5;
+        if (count < 5) ++count;
+        if (count < 3) return shown;
+        uint16_t sorted[5];
+        for (unsigned i = 0; i < count; ++i) {
+            unsigned j = i;
+            while (j && sorted[j - 1] > readings[i]) { sorted[j] = sorted[j - 1]; --j; }
+            sorted[j] = readings[i];
+        }
+        const int soc = e32r28tBatteryPercent(sorted[count / 2]);
+        if (shown < 0 || soc - shown >= 3 || shown - soc >= 3 ||
+            (soc <= 15 && shown > 15) || soc == 0 || soc == 100) shown = soc;
+        return shown;
+    }
+};

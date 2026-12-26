@@ -1232,33 +1232,27 @@ static float analogBatMv() {
 int __attribute__((weak)) getBattery() {
 #if defined(ML_E32R28T_BATTERY)
     static uint32_t last = 0;
-    static uint32_t filteredMv = 0;
-    static int percent = -1;
-    static bool sampled = false;
+    static BatteryEstimate estimate;
     const uint32_t now = launcherMillis();
-    if (!sampled || now - last >= 2000) {
-        sampled = true;
+    if (!estimate.count || now - last >= 4000) {
         last = now;
-        // Trim one high/low outlier; bypass capacitor and short spacing
-        // let the high-impedance divider settle between ADC conversions.
-        uint32_t sum = 0, lo = UINT32_MAX, hi = 0;
-        for (int i = 0; i < 9; ++i) {
-            const uint32_t mv = (uint32_t)analogBatMv();
-            sum += mv;
-            if (mv < lo) lo = mv;
-            if (mv > hi) hi = mv;
-            if (i != 8) launcherDelayMs(2);
-        }
-        const uint32_t mv = (sum - lo - hi + 3) / 7;
-        if (e32r28tBatteryPercent(mv) < 0) {
-            filteredMv = 0;
-            percent = -1;
-        } else {
-            filteredMv = filteredMv ? ((filteredMv * 3 + mv + 2) / 4) : mv;
-            percent = e32r28tBatteryPercent(filteredMv);
+        // Discard the first conversion after ADC setup. Sample without
+        // sleeping in the paint loop once the initial reading is available.
+        if (!estimate.count) analogBatMv();
+        const int batches = estimate.count ? 1 : 3;
+        for (int batch = 0; batch < batches; ++batch) {
+            uint32_t sum = 0, lo = UINT32_MAX, hi = 0;
+            for (int i = 0; i < 9; ++i) {
+                const uint32_t mv = (uint32_t)analogBatMv();
+                sum += mv;
+                if (mv < lo) lo = mv;
+                if (mv > hi) hi = mv;
+                delayMicroseconds(180);
+            }
+            estimate.update((sum - lo - hi + 3) / 7);
         }
     }
-    return percent;
+    return estimate.shown;
 #elif defined(ANALOG_BAT_PIN)
     float actualVoltage = analogBatMv();
     const float MIN_VOLTAGE = 3300.0f;

@@ -19,5 +19,16 @@ int main() {
         assert(now >= prior && now <= 100);
         prior = now;
     }
+ BatteryEstimate g;
+    for(int i=0;i<5;++i)g.update(4010);
+    int start=g.shown;
+    for(int i=0;i<200;++i)assert(g.update(i%6==0?3910:4010+(i%3-1)*8)==start);
+    for(int i=0;i<5;i++)assert(g.update(4010)==start);
+    assert(g.update(3910)==start);
+    assert(g.update(3910)==start);
+    assert(g.update(3910)==72);
+    assert(g.update(0)==72 && g.update(0)==72 && g.update(0)==-1);
+    for(int i=0;i<3;i++)g.update(3650);
+    assert(g.shown==15);
     std::puts("E32R28T voltage curve: 1551 valid readings monotonic; endpoints/unknown/low threshold OK");
 }

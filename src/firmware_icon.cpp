@@ -1,5 +1,7 @@
 #include "firmware_icon.h"
 #include "svg_icon_raster.h"
+#include "firmware_icon_cache.h"
+#include <atomic>
 #include "display.h"
 #include "sd_functions.h"
 #include "ui_text.h"
@@ -9,13 +11,19 @@ extern String fileToUse;
 namespace {
 constexpr char Dir[] = "/.material-icons";
 constexpr uint32_t Magic = 0x3149434d; // MCI1 — raster + original SVG
-String iconPath(const String &key) {
-    if (key.length() != 18 || !key.startsWith("m_")) return "";
+FirmwareIconCache cache;
+std::atomic<bool> cacheDirty{true};
+
+bool validKey(const String &key) {
+    if (key.length() != 18 || !key.startsWith("m_")) return false;
     for (unsigned i=2;i<key.length();++i) {
         char c=key[i];
-        if (!((c>='0'&&c<='9')||(c>='a'&&c<='f'))) return "";
+        if (!((c>='0'&&c<='9')||(c>='a'&&c<='f'))) return false;
     }
-    return String(Dir)+"/"+key+".icon";
+    return true;
+}
+String iconPath(const String &key) {
+    return validKey(key)?String(Dir)+"/"+key+".icon":String("");
 }
 bool readIcon(const String &path, FirmwareSvg::Bitmap &b) {
     File f=SDM.open(path.c_str(),FILE_READ);
@@ -26,6 +34,17 @@ bool readIcon(const String &path, FirmwareSvg::Bitmap &b) {
     bool visible=false;
     for(uint8_t kind:b.kind){if(kind>2)return false;if(kind)visible=true;}
     return visible;
+}
+bool directoryExists(){return SDM.exists(Dir);}
+bool loadBitmap(const char *key,FirmwareSvg::Bitmap &b){
+    String path=String(Dir)+"/"+key+".icon";
+    return readIcon(path,b)||readIcon(path+".bak",b);
+}
+bool readCached(const String &key,FirmwareSvg::Bitmap &b){
+    if(cacheDirty.exchange(false))cache.clear();
+    if(!sdcardMounted){cache.clear();return false;}
+    if(!validKey(key))return false;
+    return cache.get(key.c_str(),b,directoryExists,loadBitmap);
 }
 bool mountedPath(const String &key,String &path) {
     if(!sdcardMounted)return false;
@@ -57,10 +76,11 @@ bool replaceIcon(const String &dest,const FirmwareSvg::Bitmap &b,const char *svg
 }
 }
 
+// May be called from an SD mount handler; cache memory is only released by UI reads.
+void firmwareInvalidateIconCache(){cacheDirty.store(true);}
 bool firmwareHasIcon(const String &key){
-    String path;
-    if(!mountedPath(key,path))return false;
-    return SDM.exists(path.c_str())||SDM.exists((path+".bak").c_str());
+    FirmwareSvg::Bitmap b;
+    return readCached(key,b);
 }
 
 bool firmwareChooseIcon(const String &key){
@@ -99,6 +119,7 @@ bool firmwareChooseIcon(const String &key){
         free(svg);free(b);displayError(ML_TEXT("Invalid or unsupported SVG","SVG не поддерживается"));return false;
     }
     ok=replaceIcon(dest,*b,svg,n);
+    firmwareInvalidateIconCache();
     free(svg);free(b);
     if(ok)displayMsg(ML_TEXT("Icon saved","Иконка сохранена"));
     else displayError(ML_TEXT("Could not save icon","Не удалось сохранить иконку"));
@@ -113,16 +134,16 @@ bool firmwareRemoveIcon(const String &key){
     if(SDM.exists(tmp.c_str()))ok=SDM.remove(tmp.c_str());
     if(ok&&SDM.exists(bak.c_str()))ok=SDM.remove(bak.c_str());
     if(ok&&SDM.exists(path.c_str()))ok=SDM.remove(path.c_str());
+    firmwareInvalidateIconCache();
     if(ok)displayMsg(ML_TEXT("Icon reset","Иконка сброшена"));
     else displayError(ML_TEXT("Could not reset icon","Не удалось сбросить иконку"));
     return ok;
 }
 
 bool firmwareDrawIcon(const String &key,int cx,int cy,int side,uint16_t fg,uint16_t bg) {
-    String path;
-    if(side<6||!mountedPath(key,path))return false;
+    if(side<6||key.isEmpty())return false;
     FirmwareSvg::Bitmap b;
-    if(!readIcon(path,b)&&!readIcon(path+".bak",b))return false;
+    if(!readCached(key,b))return false;
     if(side>FirmwareSvg::Side)side=FirmwareSvg::Side;
     uint16_t pixels[FirmwareSvg::Side*FirmwareSvg::Side];
     for(int y=0;y<side;++y)for(int x=0;x<side;++x) {

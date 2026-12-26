@@ -179,27 +179,29 @@ bool assignCategory(const String &sourcePath, const String &id) {
     return writeMeta(assignmentPath(key), id);
 }
 
-void editCategory(const Category &cat) {
-    std::vector<Option> options = {
-        {ML_TEXT("Rename", "Переименовать"), [&]() {
-            String name = askCategoryName(cat.name);
-            if (name.isEmpty() || name == cat.name) return;
-            if (!nameAvailable(name, listCategories(), cat.id)) {
-                displayError(ML_TEXT("Invalid or duplicate name", "Неверное или занятое имя"));
-            } else if (!writeMeta(categoryPath(cat.id), name)) metadataError();
-        }},
-        {ML_TEXT("Delete category", "Удалить категорию"), [&]() {
-            bool confirm = false;
-            std::vector<Option> choices = {
-                {ML_TEXT("Cancel", "Отмена"), []() {}},
-                {ML_TEXT("Delete category only", "Удалить только категорию"), [&]() { confirm = true; }}
-            };
-            loopOptions(choices);
-            if (confirm && !deleteMeta(categoryPath(cat.id))) metadataError();
-        }},
-        {ML_TEXT("Back", "Назад"), []() {}}
+bool renameCategory(const Category &cat, const std::vector<Category> &categories) {
+    String name = askCategoryName(cat.name);
+    if (name.isEmpty() || name == cat.name) return false;
+    if (!nameAvailable(name, categories, cat.id)) {
+        displayError(ML_TEXT("Invalid or duplicate name", "Неверное или занятое имя"));
+        return false;
+    }
+    if (writeMeta(categoryPath(cat.id), name)) return true;
+    metadataError();
+    return false;
+}
+
+bool deleteCategory(const String &id) {
+    bool confirm = false;
+    std::vector<Option> choices = {
+        {ML_TEXT("Cancel", "Отмена"), []() {}},
+        {ML_TEXT("Delete category only", "Удалить только категорию"), [&]() { confirm = true; }}
     };
-    loopOptions(options);
+    loopOptions(choices);
+    if (!confirm) return false;
+    if (deleteMeta(categoryPath(id))) return true;
+    metadataError();
+    return false;
 }
 }
 
@@ -235,57 +237,65 @@ bool firmwareNormalizeCategoryFilter(String &filter) {
 bool firmwareChooseCategoryFilter(String &filter) {
     if (!sdReady()) { metadataError(); return false; }
     String selected = filter;
-    bool managed = false;
+    bool changed = false;
     const auto categories = listCategories();
+    int index = filter == "0" ? 1 : 0;
+    const Category *current = nullptr;
     std::vector<Option> opts = {
         {ML_TEXT("All categories", "Все категории"), [&]() { selected = ""; }},
         {ML_TEXT("Uncategorized", "Без категории"), [&]() { selected = "0"; }}
     };
-    for (const Category &cat : categories)
-        opts.push_back({cat.name, [&selected, cat]() { selected = cat.id; }});
-    opts.push_back({ML_TEXT("Manage categories", "Управление категориями"), [&managed]() {
-        firmwareManageCategoriesMenu();
-        managed = true;
+    for (const Category &cat : categories) {
+        if (cat.id == filter) {
+            index = opts.size();
+            current = &cat;
+        }
+        opts.push_back({cat.name, [&selected, &cat]() { selected = cat.id; }});
+    }
+    opts.push_back({ML_TEXT("New category", "Новая категория"), [&]() {
+        String id = createCategory();
+        if (!id.isEmpty()) selected = id;
     }});
+    // Edit the currently open category in the same selector, no separate tab.
+    if (current) {
+        opts.push_back({ML_TEXT("Rename category", "Переименовать категорию"), [&]() {
+            changed = renameCategory(*current, categories);
+        }});
+        opts.push_back({ML_TEXT("Delete category", "Удалить категорию"), [&]() {
+            if (deleteCategory(current->id)) selected = "";
+        }});
+    }
     opts.push_back({ML_TEXT("Back", "Назад"), []() {}});
-    loopOptions(opts);
+    loopOptions(index, opts);
     firmwareNormalizeCategoryFilter(selected);
-    bool changed = selected != filter || managed;
+    changed |= selected != filter;
     filter = selected;
     return changed;
+}
+
+bool firmwareSetCategory(const String &path, const String &id) {
+    return assignCategory(path, id == "0" ? String() : id);
 }
 
 void firmwareAssignCategoryMenu(const String &sourcePath) {
     if (firmwareMetadataKey(sourcePath).isEmpty() || !sdReady()) { metadataError(); return; }
     const auto categories = listCategories();
+    const String current = firmwareCategoryFor(sourcePath);
     String selected;
     bool assign = false;
+    int index = 0;
     std::vector<Option> opts = {
         {ML_TEXT("Uncategorized", "Без категории"), [&]() { selected = ""; assign = true; }}
     };
-    for (const Category &cat : categories)
-        opts.push_back({cat.name, [&, cat]() { selected = cat.id; assign = true; }});
+    for (const Category &cat : categories) {
+        if (cat.id == current) index = opts.size();
+        opts.push_back({cat.name, [&]() { selected = cat.id; assign = true; }});
+    }
     opts.push_back({ML_TEXT("New category", "Новая категория"), [&]() {
         selected = createCategory();
         assign = !selected.isEmpty();
     }});
     opts.push_back({ML_TEXT("Back", "Назад"), []() {}});
-    loopOptions(opts);
-    if (assign && !assignCategory(sourcePath, selected)) metadataError();
-}
-
-void firmwareManageCategoriesMenu() {
-    if (!ensureDirs()) { metadataError(); return; }
-    while (!returnToMenu) {
-        bool again = false;
-        const auto categories = listCategories();
-        std::vector<Option> opts = {
-            {ML_TEXT("New category", "Новая категория"), [&]() { createCategory(); again = true; }}
-        };
-        for (const Category &cat : categories)
-            opts.push_back({cat.name, [&, cat]() { editCategory(cat); again = true; }});
-        opts.push_back({ML_TEXT("Back", "Назад"), []() {}});
-        loopOptions(opts);
-        if (!again) return;
-    }
+    loopOptions(index, opts);
+    if (assign && selected != current && !assignCategory(sourcePath, selected)) metadataError();
 }

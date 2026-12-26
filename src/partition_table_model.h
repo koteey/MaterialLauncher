@@ -54,7 +54,7 @@ bool launcherPartitionBuild(
     const LauncherPartitionTable &table, uint8_t *out, size_t outSize, String *error = nullptr
 );
 bool launcherPartitionValidate(const LauncherPartitionTable &table, String *error = nullptr);
-bool launcherPartitionWriteGeneratedTable(const LauncherPartitionTable &table, String *error = nullptr);
+bool launcherPartitionWriteGeneratedTable(const LauncherPartitionTable &table, String *error = nullptr, uint32_t migratedOta = 0);
 uint32_t launcherPartitionAlignment(uint8_t type, uint8_t subtype);
 bool launcherPartitionCompact(LauncherPartitionTable &table, String *error = nullptr);
 bool launcherPartitionMigrateMovedData(
@@ -107,6 +107,10 @@ String launcherHexSize(uint32_t value);
 String launcherHumanSize(uint32_t value);
 String launcherSizeLabel(uint32_t value);
 bool launcherPartitionRemoveEntryByOffset(LauncherPartitionTable &table, uint32_t offset);
+bool launcherPartitionIsProtectedApp(const LauncherPartitionEntry &entry);
+inline bool launcherPartitionIsProtected(const LauncherPartitionEntry &entry) {
+    return launcherPartitionIsProtectedApp(entry) || (entry.isData() && entry.subtype <= 5);
+}
 bool launcherPartitionIsReplaceableApp(const LauncherPartitionEntry &entry);
 bool launcherPartitionIsRemovableInstallData(const LauncherPartitionEntry &entry);
 bool launcherPartitionRemoveInstallDataPartitions(LauncherPartitionTable &table, bool removeSpiffs);

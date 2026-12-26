@@ -384,7 +384,10 @@ bool launcherPartitionCompact(LauncherPartitionTable &table, String *error) {
             setError(error, "Compacted partition table exceeds flash size");
             return false;
         }
-        if (entry.offset != cursor) { entry.offset = cursor; }
+        if (launcherPartitionIsProtectedApp(entry)) {
+            if (cursor > entry.offset) return false;
+            cursor = entry.offset;
+        } else entry.offset = cursor;
         cursor += entry.size;
     }
 
@@ -493,7 +496,24 @@ bool launcherPartitionMigrateMovedData(
     return true;
 }
 
-bool launcherPartitionWriteGeneratedTable(const LauncherPartitionTable &table, String *error) {
+bool launcherPartitionWriteGeneratedTable(const LauncherPartitionTable &table, String *error, uint32_t migratedOta) {
+    // Reject destructive table edits even from callers bypassing the UI.
+    LauncherPartitionTable current;
+    if (!launcherPartitionReadCurrentUnchecked(current, error)) return false;
+    for (const auto &old : current.entries) {
+        if (!launcherPartitionIsProtectedApp(old)) continue;
+        // Only partitionCrawler passes the OTA address after copying to test.
+        if (migratedOta && old.isOtaApp() && old.offset == migratedOta) continue;
+        bool preserved = false;
+        for (const auto &next : table.entries) {
+            if (next.offset == old.offset && next.size == old.size && next.type == old.type &&
+                next.subtype == old.subtype && !strcmp(next.label, old.label)) preserved = true;
+        }
+        if (!preserved) {
+            setError(error, "Protected launcher");
+            return false;
+        }
+    }
     HeapBuffer partitionTable = makeInternalBuffer(LAUNCHER_PARTITION_TABLE_SIZE);
     HeapBuffer verifyTable = makeInternalBuffer(LAUNCHER_PARTITION_TABLE_SIZE);
     if (!partitionTable || !verifyTable) {
@@ -693,7 +713,7 @@ bool launcherPartitionCreateOtaApp(
     if (label && label[0]) {
         strncpy(entry.label, label, 15);
     } else {
-        snprintf(entry.label, sizeof(entry.label), "app%d", launcherPartitionOtaIndex(entry.subtype));
+        snprintf(entry.label, sizeof(entry.label), "slot%d", launcherPartitionOtaIndex(entry.subtype));
     }
 
     if (!launcherPartitionAdd(table, entry, error)) return false;
@@ -773,6 +793,7 @@ bool launcherPartitionRenameEntryByOffset(
 ) {
     for (LauncherPartitionEntry &entry : table.entries) {
         if (entry.offset != offset) continue;
+        if (launcherPartitionIsProtectedApp(entry)) return false;
         memset(entry.label, 0, sizeof(entry.label));
         strncpy(entry.label, label.c_str(), sizeof(entry.label) - 1);
         return true;
@@ -850,6 +871,7 @@ String launcherSizeLabel(uint32_t value) {
 bool launcherPartitionRemoveEntryByOffset(LauncherPartitionTable &table, uint32_t offset) {
     for (auto it = table.entries.begin(); it != table.entries.end(); ++it) {
         if (it->offset == offset) {
+            if (launcherPartitionIsProtectedApp(*it)) return false;
             table.entries.erase(it);
             return true;
         }
@@ -857,11 +879,17 @@ bool launcherPartitionRemoveEntryByOffset(LauncherPartitionTable &table, uint32_
     return false;
 }
 
-bool launcherPartitionIsReplaceableApp(const LauncherPartitionEntry &entry) {
-    if (!entry.isOtaApp()) return false;
+bool launcherPartitionIsProtectedApp(const LauncherPartitionEntry &entry) {
+    if (!entry.isApp()) return false;
+    if (entry.isFactoryOrTestApp() || entry.offset == 0x10000 || !strcasecmp(entry.label, "app0"))
+        return true;
     const esp_partition_t *running = esp_ota_get_running_partition();
-    if (running && running->address == entry.offset) return false;
-    return true;
+    return !running || (entry.offset < running->address + running->size &&
+                        running->address < entry.offset + entry.size);
+}
+
+bool launcherPartitionIsReplaceableApp(const LauncherPartitionEntry &entry) {
+    return entry.isOtaApp() && !launcherPartitionIsProtectedApp(entry);
 }
 
 bool launcherPartitionIsRemovableInstallData(const LauncherPartitionEntry &entry) {

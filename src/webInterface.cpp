@@ -1375,7 +1375,7 @@ esp_err_t bootAppHandler(httpd_req_t *req) {
     }
 
     const LauncherPartitionEntry *entry = launcherPartitionFindByLabel(table, label.c_str());
-    if (!entry || !entry->isOtaApp()) {
+    if (!entry || !launcherPartitionIsReplaceableApp(*entry)) {
         sendText(req, 400, "text/plain", "App not found");
         return ESP_OK;
     }
@@ -1762,9 +1762,7 @@ const char *webDataSubtypeName(uint8_t subtype) {
 }
 
 bool isProtectedWebPartition(const LauncherPartitionEntry &entry) {
-    const esp_partition_t *running = esp_ota_get_running_partition();
-    if (running && running->address == entry.offset) return true;
-    if (entry.isFactoryOrTestApp()) return true;
+    if (launcherPartitionIsProtectedApp(entry)) return true;
     if (entry.type == 0x01 && entry.subtype <= 0x05) return true;
     return false;
 }

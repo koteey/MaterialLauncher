@@ -74,6 +74,7 @@ struct FakeSD {
     bool remove(const String&p){++fsWrites;return nodes.erase(p.c_str());}
     bool rename(const String&a,const String&b){if(!exists(a)||exists(b))return false;++fsWrites;auto v=nodes.at(a.c_str());nodes.erase(a.c_str());nodes[b.c_str()]=v;return true;}
 } SDM;
+bool &sdcardMounted = mounted;
 bool setupSdCard(){return mounted;}
 void yield(){}
 uint32_t launcherMillis(){static uint32_t t=0;return t+=81;}
@@ -103,6 +104,23 @@ int main(){
     std::vector<String> entries;size_t total=0;std::vector<std::string> seen;
     const auto all=std::function<bool(const String&)>{};
     for(size_t offset=0;offset<1040;offset+=5){assert(getFavoriteBinaryPage(offset,5,all,entries,total));assert(total==1040);assert(entries.size()==5);for(auto&e:entries)seen.emplace_back(e.c_str());}
+    File cursor;
+    assert(getFavoriteBinaryPage(0,96,all,entries,total,&cursor));
+    assert(cursor && total==8 && entries.size()==8);
+    while(cursor)assert(getFavoriteBinaryPage(0,96,all,entries,total,&cursor));
+    assert(total==1040 && entries.size()>5);
+    std::cout<<"initial read: 8/1040, idle count PASS"<<std::endl;
+    size_t scans=0,base=0;
+    entries.clear();
+    for(size_t start=0;start<1040;start+=5){
+        if(start+5>base+entries.size()){
+            base=start;++scans;
+            assert(getFavoriteBinaryPage(base,96,all,entries,total));
+        }
+        for(int i=0;i<5;i++)assert(seen[start+i]==entries[start+i-base].c_str());
+    }
+    assert(scans<20);
+    std::cout<<"cached scans on 208 pages: "<<scans<<std::endl;
     std::sort(seen.begin(),seen.end());assert(std::unique(seen.begin(),seen.end())==seen.end());
     assert(getFavoriteBinaryPage(1040,5,all,entries,total)&&entries.empty()&&total==1040);
     assert(fsWrites==0&&nvsWrites==0);
@@ -129,9 +147,9 @@ int main(){
     std::cout<<"1000 physical + 40 legacy favorites, 208 pages, filter, deletion, staging, collision, write failure, unmounted: PASS\n";
 }
 '''
-with tempfile.TemporaryDirectory(prefix="favorites-test-", dir=ROOT/"tools") as td:
+with tempfile.TemporaryDirectory(prefix="favorites-test-", dir=Path(__file__).parent) as td:
     path = Path(td)/"test.cpp"
-    path.write_text(harness+production+tests, encoding="utf-8")
+    path.write_text(harness+production.replace("File *cursor\n)", "File *cursor = nullptr\n)")+tests, encoding="utf-8")
     exe = str(Path(td)/"test.exe")
     subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-O2", str(path), "-o", exe], check=True)
     subprocess.run([exe], check=True)

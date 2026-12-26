@@ -606,157 +606,219 @@ static inline void resumeSdInstallInput() {
     if (xHandle != nullptr) vTaskResume(xHandle);
 }
 
+static bool favoriteActions(const String &path) {
+    bool changed = false;
+    String key = firmwareMetadataKey(path);
+    std::vector<Option> actions = {
+        {ML_TEXT("Flash & Run", "Прошить и запустить"), [path]() { updateFromSD(path); }},
+        {ML_TEXT("Category", "Категория"), [&]() { firmwareAssignCategoryMenu(path); changed = true; }},
+        {ML_TEXT("SVG icon", "SVG-иконка"), [key]() { firmwareChooseIcon(key); }}
+    };
+    if (firmwareHasIcon(key)) actions.push_back({
+        ML_TEXT("Remove SVG icon", "Убрать SVG-иконку"),
+        [key]() { firmwareRemoveIcon(key); }
+    });
+    actions.push_back({
+        ML_TEXT("Remove Favorite", "Убрать из избранного"),
+        [&]() {
+            changed = true;
+            if (!removeFavoriteBinaryPath(path)) {
+                displayError(ML_TEXT("Remove failed", "Ошибка удаления"));
+            }
+        }
+    });
+    actions.push_back({ML_TEXT("Back", "Назад"), []() {}});
+    loopOptions(actions, false);
+    return changed;
+}
+
+static bool pickFavorite(const String &filter) {
+    const bool savedBins = onlyBins;
+    const String savedPath = fileToUse;
+    std::vector<Option> saved;
+    saved.swap(options);
+    onlyBins = true;
+    String path = loopSD(true);
+    bool cancelled = returnToMenu || path.isEmpty();
+    returnToMenu = false;
+    onlyBins = savedBins;
+    fileToUse = savedPath;
+    saved.swap(options);
+    if (cancelled) return false;
+    String upper = path;
+    upper.toUpperCase();
+    if (!upper.endsWith(".BIN")) {
+        displayError(ML_TEXT("Choose a BIN", "Выбери BIN"));
+        return false;
+    }
+    if (!addFavoriteBinaryPath(path)) {
+        displayError(ML_TEXT("Favorite not saved", "Не удалось добавить"));
+        return false;
+    }
+    if (filter.length() && !firmwareSetCategory(path, filter))
+        displayError(ML_TEXT("Category not saved", "Категория не сохранена"));
+    return true;
+}
+
 void loopFavorites() {
-    if (!setupSdCard()) {
-        displayError(ML_TEXT("SD not found or not formatted in FAT32", "Нужна SD-карта FAT32"));
+    if (!sdcardMounted && !setupSdCard()) {
+        displayError(ML_TEXT("SD unavailable", "SD недоступна"));
         return;
     }
-
-    bool inFavFolder = true;
-    String categoryFilter;
-    size_t page = 0;
+    firmwareInvalidateIconCache();
+    String filter, title;
+    const int width = tftWidth, bottom = tft->height() - 38;
+    const int rows = bottom >= 185 ? 5 : 3;
+    const int rowH = (bottom - 34) / rows;
+    const uint16_t bg = getWallpaperColor();
+    size_t page = 0, pages = 1, total = 0, base = 0;
+    File cursor;
+    std::vector<String> cache;
     int index = 0;
-    while (inFavFolder && !returnToMenu) {
-        // Keep the grid at a readable size and bound heap use, even with thousands
-        // of BINs. The directory is scanned for count, but only one page is held.
-        const size_t pageSize = tftHeight >= 195 ? 5 : 2;
-        size_t total = 0;
-        std::vector<String> entries;
-        if (!getFavoriteBinaryPage(
-                page * pageSize, pageSize,
-                [&](const String &path) {
-                    return categoryFilter.isEmpty() || firmwareCategoryMatches(path, categoryFilter);
-                },
-                entries, total
-            )) {
-            displayError(ML_TEXT("Can't read /favs", "Не удалось прочитать /favs"));
-            break;
+    bool reload = true, full = true;
+    auto scan = [&]() {
+        bool ok = getFavoriteBinaryPage(base, 96, [&](const String &p) {
+            return filter.isEmpty() || firmwareCategoryMatches(p, filter);
+        }, cache, total, &cursor);
+        pages = total ? (total - 1) / rows + 1 : 1;
+        return ok;
+    };
+    while (!returnToMenu) {
+        size_t start = page * rows;
+        if (reload || start < base || std::min(start + rows, total) > base + cache.size()) {
+            cursor.close();
+            base = start;
+            if (reload) {
+                firmwareNormalizeCategoryFilter(filter);
+                title = filter.isEmpty() ? ML_TEXT("All categories", "Все категории")
+                      : filter == "0" ? String(ML_TEXT("No category", "Без категории")) : firmwareCategoryName(filter);
+            }
+            if (!scan()) {
+                displayError(ML_TEXT("Cannot read /favs", "Ошибка чтения /favs"));
+                break;
+            }
+            reload = false;
+            if (page >= pages) { page = pages - 1; reload = true; continue; }
         }
-        const size_t pages = total == 0 ? 1 : (total - 1) / pageSize + 1;
-        if (page >= pages) {
-            // Removing the final entry on the last page must return to a valid page.
-            page = pages - 1;
-            index = 0;
-            continue;
+        while (cursor && total <= start + rows) scan();
+        if (std::min(start + rows, total) > base + cache.size()) { reload = true; continue; }
+        const int count = std::min(size_t(rows), total - start);
+        const int first = start - base;
+        if (index >= count) index = 0;
+        if (full) {
+            tft->fillScreen(bg);
+            tft->fillRoundRect(6, 3, width - 94, 28, 8, BGCOLOR);
+            tft->setTextSize(1);
+            tft->setTextColor(FGCOLOR, BGCOLOR);
+            tft->drawString(title.substring(0, uiOffset(title, (width - 123) / 6)), 15, 13);
+            tft->fillTriangle(width - 107, 15, width - 97, 15, width - 102, 20, FGCOLOR);
+            drawStatusIcons(true);
         }
-        std::vector<MenuOptions> favTiles;
-        favTiles.reserve(entries.size() + 4);
-        for (const String &path : entries) {
-            String fileName = path.substring(path.lastIndexOf('/') + 1);
-            String cardTitle = fileName;
-            int dot = cardTitle.lastIndexOf('.');
-            if (dot > 0) cardTitle = cardTitle.substring(0, dot);
-            cardTitle = cardTitle.substring(0, uiOffset(cardTitle, 9));
-            cardTitle.toUpperCase();
-
-            favTiles.emplace_back(
-                cardTitle, fileName,
-                [path]() {
-                    String key = firmwareMetadataKey(path);
-                    std::vector<Option> actions = {
-                        {ML_TEXT("Flash & Run", "Прошить и запустить"), [path]() { updateFromSD(path); }},
-                        {ML_TEXT("Category", "Категория"), [path]() { firmwareAssignCategoryMenu(path); }},
-                        {ML_TEXT("SVG icon", "SVG-иконка"), [key]() { firmwareChooseIcon(key); }}
-                    };
-                    if (firmwareHasIcon(key)) actions.push_back({
-                        ML_TEXT("Remove SVG icon", "Убрать SVG-иконку"),
-                        [key]() { firmwareRemoveIcon(key); }
-                    });
-                    actions.push_back({
-                        ML_TEXT("Remove Favorite", "Убрать из избранного"),
-                        [path]() {
-                            if (!removeFavoriteBinaryPath(path)) {
-                                displayError(ML_TEXT("Remove failed", "Ошибка удаления"));
-                            }
-                        }
-                    });
-                    actions.push_back({ML_TEXT("Back", "Назад"), []() {}});
-                    loopOptions(actions, false);
-                },
-                true, false, 0, 0, 0, 0, ALCOLOR
-            );
-            favTiles.back().iconKey = firmwareMetadataKey(path);
+        if (!count) {
+            tft->setTextSize(1);
+            tft->setTextColor(FGCOLOR, bg);
+            tft->drawCentreString(ML_TEXT("Tap + to add a BIN", "Нажми + для добавления BIN"), width / 2, bottom / 2, 1);
         }
-        String filterName = categoryFilter.isEmpty()
-                                ? ML_TEXT("All", "Все")
-                                : (categoryFilter == "0" ? ML_TEXT("No category", "Без категории")
-                                                          : firmwareCategoryName(categoryFilter));
-        if (filterName.isEmpty()) filterName = ML_TEXT("Category", "Категория");
-        favTiles.emplace_back(
-            ML_TEXT("CAT", "Кат."),
-            total == 0 ? String(ML_TEXT("Empty: ", "Пусто: ")) + filterName : filterName,
-            [&]() { if (firmwareChooseCategoryFilter(categoryFilter)) { page = 0; index = 0; } }
-        );
-        String pageText = String(static_cast<unsigned long>(page + 1)) + "/" +
-                          String(static_cast<unsigned long>(pages));
-        favTiles.emplace_back(
-            "< " + pageText, ML_TEXT("Previous page", "Предыдущая страница"),
-            [&]() { if (page > 0) { --page; index = 0; } },
-            page > 0
-        );
-        favTiles.emplace_back(
-            pageText + " >", ML_TEXT("Next page", "Следующая страница"),
-            [&]() { if (page + 1 < pages) { ++page; index = 0; } },
-            page + 1 < pages
-        );
-        favTiles.emplace_back(
-            ML_TEXT("BACK", "Назад"), ML_TEXT("Return to Menu", "В главное меню"),
-            [&]() { inFavFolder = false; }, true, false, 0, 0, 0, 0, DARKGREY
-        );
-        if (index >= static_cast<int>(favTiles.size())) index = static_cast<int>(favTiles.size()) - 1;
-        if (index < 0) index = 0;
-
-        drawMainMenu(favTiles, index, true);
-        bool rebuild = false;
+        for (int i = 0; i < rows; ++i) {
+            int y = 34 + i * rowH;
+            if (i >= count) {
+                if (count) tft->fillRect(5, y, width - 10, rowH, bg);
+                continue;
+            }
+            const String &path = cache[first + i];
+            String name = path.substring(path.lastIndexOf('/') + 1, path.length() - 4);
+            const int cy = y + rowH / 2;
+            tft->fillRoundRect(6, y, width - 12, rowH - 2, 7, BGCOLOR);
+            if (i == index) tft->drawRoundRect(6, y, width - 12, rowH - 2, 7, ALCOLOR);
+            tft->setTextColor(FGCOLOR, BGCOLOR);
+            tft->setTextSize(1);
+            if (!firmwareDrawIcon(firmwareMetadataKey(path), 24, cy, 18, FGCOLOR, BGCOLOR))
+                tft->drawCentreString("BIN", 24, cy - 4, 1);
+            int scale = (uiLength(name) * 12 <= width - 64 && rowH >= 24) ? 2 : 1;
+            tft->setTextSize(scale);
+            int limit = (width - 64) / (6 * scale);
+            if (uiLength(name) > limit) name = name.substring(0, uiOffset(name, limit - 3)) + "...";
+            tft->drawString(name, 43, cy - 4 * scale);
+            for (int j = -1; j <= 1; ++j) tft->fillCircle(width - 19, cy + j * 5, 1, FGCOLOR);
+        }
+        // Five permanent hit regions. Only the two chevrons change enabled state.
+        const int slot = width / 5;
+        for (int i = 0; i < 5; ++i) {
+            const int x = i * slot + slot / 2, y = bottom + 18;
+            const bool enabled = !(i == 1 && !page) && !(i == 3 && page + 1 == pages);
+            uint16_t ink = enabled ? FGCOLOR : DARKGREY;
+            if (i == 2) {
+                tft->fillRect(i * slot, bottom, slot, 36, bg);
+                tft->setTextColor(ink, bg);
+                tft->setTextSize(1);
+                tft->drawCentreString(String(page + 1) + "/" + (cursor ? String("...") : String(pages)), x, y - 4, 1);
+                continue;
+            }
+            tft->fillRoundRect(x - 21, y - 14, 42, 28, 8, BGCOLOR);
+            if (i == 4) {
+                tft->fillRect(x - 7, y - 1, 15, 3, ink);
+                tft->fillRect(x - 1, y - 7, 3, 15, ink);
+            } else {
+                int d = i == 3 ? 1 : -1;
+                for (int k = 0; k < 2; ++k) {
+                    tft->drawLine(x + 3*d + k, y, x - 3*d + k, y - 6, ink);
+                    tft->drawLine(x + 3*d + k, y, x - 3*d + k, y + 6, ink);
+                }
+                if (!i) tft->fillRect(x - 3, y - 1, 13, 3, ink);
+            }
+        }
+        tft->display(false);
+        full = false;
+        int action = -1;
         uint32_t lastStatus = launcherMillis();
-        while (!rebuild && inFavFolder && !returnToMenu) {
+        while (action < 0 && !returnToMenu) {
             if (touchPoint.pressed) {
-                int touched = -1;
-                for (size_t i = 0; i < favTiles.size(); ++i) {
-                    if (favTiles[i].contain(touchPoint.x, touchPoint.y)) {
-                        touched = static_cast<int>(i);
-                        break;
-                    }
-                }
+                const int x = touchPoint.x, y = touchPoint.y;
                 touchPoint.Clear();
-                if (touched >= 0) {
-                    // Page/category controls respond to one tap; firmware cards
-                    // retain the familiar select-then-open behavior.
-                    if (touched == index || static_cast<size_t>(touched) >= entries.size()) {
-                        favTiles[touched].action();
-                        rebuild = true;
-                        break;
-                    }
-                    index = touched;
-                    drawMainMenu(favTiles, index, false);
+                // Consume the generic footer/escape mapping for this same touch.
+                PrevPress = NextPress = SelPress = EscPress = false;
+                if (y < 33 && x < width - 85) action = 5;
+                else if (y >= bottom) {
+                    int hit = x * 5 / width;
+                    if (hit != 2 && hit < 5) action = hit;
+                } else if (y >= 34 && (y - 34) / rowH < count) {
+                    index = (y - 34) / rowH;
+                    action = 6;
                 }
-            }
-            if (check(PrevPress)) {
-                index = index == 0 ? favTiles.size() - 1 : index - 1;
-                drawMainMenu(favTiles, index, false);
-            }
-            if (check(NextPress)) {
-                index = index + 1 >= static_cast<int>(favTiles.size()) ? 0 : index + 1;
-                drawMainMenu(favTiles, index, false);
-            }
-            if (check(SelPress)) {
-                favTiles[index].action();
-                rebuild = true;
-                break;
-            }
-            if (check(EscPress) || check(webEscPress)) {
-                inFavFolder = false;
-                break;
-            }
+            } else if (check(EscPress) || check(webEscPress)) action = 0;
+            else if (check(PrevPress)) action = 1;
+            else if (check(NextPress)) action = 3;
+            else if (check(SelPress)) action = count ? 6 : 4;
+            if ((action == 1 && !page) || (action == 3 && page + 1 >= pages)) action = -1;
             if (launcherMillis() - lastStatus >= 3000) {
                 lastStatus = launcherMillis();
                 if (drawStatusIcons(false)) tft->display(false);
             }
-            vTaskDelay(pdMS_TO_TICKS(25));
+            if (cursor && action < 0 && !touchPoint.pressed) {
+                scan();
+                if (!cursor) {
+                    tft->fillRect(2 * slot, bottom, slot, 36, bg);
+                    tft->setTextSize(1);
+                    tft->setTextColor(FGCOLOR, bg);
+                    tft->drawCentreString(String(page + 1) + "/" + String(pages), width / 2, bottom + 14, 1);
+                    tft->display(false);
+                }
+            }
+            vTaskDelay(pdMS_TO_TICKS(15));
         }
+        if (action <= 0) break;
+        if (action == 1 || action == 3) {
+            if (action == 1) --page; else ++page;
+            index = 0;
+            continue;
+        }
+        full = true;
+        if (action == 4) reload = pickFavorite(filter);
+        if (action == 5 && firmwareChooseCategoryFilter(filter)) { page = index = 0; reload = true; }
+        if (action == 6 && count) reload = favoriteActions(cache[first + index]);
+        if (reload) cursor.close();
     }
     returnToMenu = false;
-    tft->fillScreen(BGCOLOR);
 }
 
 bool setupSdCard() {
@@ -1214,7 +1276,7 @@ RESTART:
                                    removeFavoriteBinaryPath(fileToUse);
                                }});
             } else {
-                opt.push_back({ML_TEXT("Add to Favorites", "В избранное"), [=]() {
+                opt.insert(opt.begin() + 1, {ML_TEXT("Add to Favorites", "В избранное"), [=]() {
                                    addFavoriteBinaryPath(fileToUse);
                                }});
             }

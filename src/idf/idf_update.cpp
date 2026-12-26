@@ -517,7 +517,7 @@ bool launcherUpdateRepairPartitionTable(uint32_t removeOtaAddress, bool *removed
         return false;
     }
 
-    if (!launcherPartitionWriteGeneratedTable(target, &error)) {
+    if (!launcherPartitionWriteGeneratedTable(target, &error, removed ? removeOtaAddress : 0)) {
         launcherConsolePrintf("Partition table write failed: %s\n", error.c_str());
         ctx.error = LAUNCHER_UPDATE_ERROR_WRITE;
         return false;

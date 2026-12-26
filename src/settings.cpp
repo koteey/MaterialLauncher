@@ -115,8 +115,8 @@ bool copyFavoriteBinaryToFolder(const String &sourcePath, String &favoritePath) 
     tft->fillScreen(BGCOLOR);
     tft->setTextColor(FGCOLOR, BGCOLOR);
     tft->setTextSize(_fm);
-    tft->drawCentreString("Copying favorite", tftWidth / 2, 24, 1);
-    tft->drawCentreString("to /favs", tftWidth / 2, 24 + LH * _fm, 1);
+    tft->drawCentreString(ML_TEXT("Copying favorite", "В избранное"), tftWidth / 2, 24, 1);
+    tft->drawCentreString("/favs", tftWidth / 2, 24 + LH * _fm, 1);
     tft->drawRect(18, tftHeight / 2, tftWidth - 36, 14, ALCOLOR);
     tft->display();
     while (copied < totalSize) {
@@ -683,25 +683,40 @@ static std::vector<String> legacyFavoritePaths() {
 
 bool getFavoriteBinaryPage(
     size_t offset, size_t limit, const std::function<bool(const String &)> &matches,
-    std::vector<String> &entries, size_t &total
+    std::vector<String> &entries, size_t &total, File *cursor
 ) {
-    entries.clear();
-    total = 0;
-    if (!setupSdCard()) return false;
+    File local;
+    File &dir = cursor ? *cursor : local;
+    if (!dir) {
+        entries.clear();
+        total = 0;
+        if (!sdcardMounted && !setupSdCard()) return false;
+        if (SDM.exists("/favs")) {
+            dir = SDM.open("/favs", FILE_READ);
+            if (!dir || !dir.isDirectory()) return false;
+        }
+    }
+    size_t bytes = 0;
+    for (const String &p : entries) bytes += p.length() + sizeof(String) + 16;
     auto collect = [&](const String &path) {
         if (matches && !matches(path)) return;
-        if (total >= offset && total - offset < limit) entries.push_back(path);
+        if (total >= offset && total - offset < limit && (entries.size() < 5 || bytes < 6144)) {
+            entries.push_back(path);
+            bytes += path.length() + sizeof(String) + 16;
+        }
         ++total;
     };
-    if (SDM.exists("/favs")) {
-        File dir = SDM.open("/favs", FILE_READ);
-        if (!dir || !dir.isDirectory()) return false;
+    if (dir) {
+        // Paint after one page and one look-ahead item. Continue counting
+        // in small idle slices so the SD card never blocks a page turn.
+        unsigned budget = 3;
         bool isDir = false;
         for (String name = dir.getNextFileName(&isDir); !name.isEmpty(); name = dir.getNextFileName(&isDir)) {
             if (!isDir) {
                 String path = "/favs/" + name.substring(name.lastIndexOf('/') + 1);
                 if (isFavoriteCopy(path)) collect(path);
             }
+            if (cursor && total >= offset + 6 && --budget == 0) return true;
             yield();
         }
         dir.close();

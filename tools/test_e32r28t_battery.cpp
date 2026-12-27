@@ -31,4 +31,35 @@ int main() {
     for(int i=0;i<3;i++)g.update(3650);
     assert(g.shown==15);
     std::puts("E32R28T voltage curve: 1551 valid readings monotonic; endpoints/unknown/low threshold OK");
+
+    BatteryEstimate c;
+    uint32_t t = UINT32_MAX-45000;
+    auto sample = [&](int mv, int samples) {
+        while (samples--) c.update(mv, t += 6000);
+    };
+    sample(4010,5);
+    int level = c.shown;
+    sample(4170,1);
+    sample(4010,6);
+    assert(!c.charging);
+    sample(4030,2);
+    assert(!c.charging);
+    sample(4030,1);
+    assert(c.charging && c.shown == level);
+    sample(4038,24);
+    sample(4046,24);
+    assert(c.charging);
+    sample(3990,3);
+    assert(!c.charging);
+    sample(4050,3);
+    assert(c.charging);
+    sample(4050,40);
+    assert(!c.charging);
+    for(int i=1;i<=30;++i) sample(4050+i,1);
+    assert(c.charging);
+    sample(0,3);
+    assert(!c.charging && c.shown == -1);
+    sample(4200,50);
+    assert(!c.charging);
+    std::puts("Charge onset, spikes, unchanged SOC, timeout, invalid ADC, unplug and restart OK");
 }

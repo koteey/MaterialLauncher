@@ -6,6 +6,7 @@
 #include "ui_text.h"
 #ifdef ML_E32R28T_BATTERY
 #include "hal/power/e32r28t_battery.h"
+static BatteryEstimate estimate;
 #endif
 #include <globals.h>
 #include <soc/soc_caps.h>
@@ -1232,7 +1233,6 @@ static float analogBatMv() {
 int __attribute__((weak)) getBattery() {
 #if defined(ML_E32R28T_BATTERY)
     static uint32_t last = 0;
-    static BatteryEstimate estimate;
     const uint32_t now = launcherMillis();
     if (!estimate.count || now - last >= 4000) {
         last = now;
@@ -1249,7 +1249,7 @@ int __attribute__((weak)) getBattery() {
                 if (mv > hi) hi = mv;
                 delayMicroseconds(180);
             }
-            estimate.update((sum - lo - hi + 3) / 7);
+            estimate.update((sum - lo - hi + 3) / 7, now);
         }
     }
     return estimate.shown;
@@ -1279,9 +1279,7 @@ int __attribute__((weak)) getBattery() {
 ***************************************************************************************/
 bool __attribute__((weak)) isCharging() {
 #ifdef ML_E32R28T_BATTERY
-    // No readable charge-status GPIO on LCDWIKI E32R28T.
-    // Voltage alone cannot distinguish charging from a load change.
-    return false;
+    return estimate.charging;
 #else
     bool charging = false;
 #if SOC_USB_SERIAL_JTAG_SUPPORTED

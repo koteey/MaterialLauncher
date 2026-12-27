@@ -5,6 +5,7 @@
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "launcher_platform.h"
+#include "material_trace.h"
 #include "partition_table_model.h"
 #include <Arduino.h>
 #include <algorithm>
@@ -147,7 +148,7 @@ bool writeRawFlashBytes(uint32_t address, const uint8_t *data, size_t len) {
             eraseErr = esp_flash_erase_region(nullptr, ctx.raw_address + eraseStart, eraseEnd - eraseStart);
         }
         if (eraseErr != ESP_OK) {
-            launcherConsolePrintf(
+            ML_TRACE(
                 "Flash erase failed at 0x%08X (%s)\n",
                 (unsigned)(ctx.raw_address + eraseStart),
                 esp_err_to_name(eraseErr)
@@ -164,7 +165,7 @@ bool writeRawFlashBytes(uint32_t address, const uint8_t *data, size_t len) {
         err = esp_flash_write(nullptr, data, address, len);
     }
     if (err != ESP_OK) {
-        launcherConsolePrintf("Flash write failed at 0x%08X (%s)\n", (unsigned)address, esp_err_to_name(err));
+        ML_TRACE("Flash write failed at 0x%08X (%s)\n", (unsigned)address, esp_err_to_name(err));
         setError(LAUNCHER_UPDATE_ERROR_WRITE);
         return false;
     }
@@ -229,7 +230,7 @@ bool writeFlash(size_t offset, const uint8_t *data, size_t len) {
             eraseErr = esp_partition_erase_range(ctx.partition, eraseStart, eraseEnd - eraseStart);
         }
         if (eraseErr != ESP_OK) {
-            launcherConsolePrintf(
+            ML_TRACE(
                 "Partition erase failed at offset 0x%08X (%s)\n",
                 (unsigned)eraseStart,
                 esp_err_to_name(eraseErr)
@@ -246,7 +247,7 @@ bool writeFlash(size_t offset, const uint8_t *data, size_t len) {
         err = esp_partition_write(ctx.partition, offset, data, len);
     }
     if (err != ESP_OK) {
-        launcherConsolePrintf(
+        ML_TRACE(
             "Partition write failed at offset 0x%08X (%s)\n", (unsigned)offset, esp_err_to_name(err)
         );
         setError(LAUNCHER_UPDATE_ERROR_WRITE);
@@ -466,7 +467,7 @@ bool launcherUpdateCopyPartition(
         if (cb) cb(copied, copySize);
         launcherDelayMs(1);
     }
-    return true;
+    return verifyAppImage(destination->address, destination->size);
 }
 
 bool launcherUpdateRepairPartitionTable(uint32_t removeOtaAddress, bool *removedOta) {
@@ -476,7 +477,7 @@ bool launcherUpdateRepairPartitionTable(uint32_t removeOtaAddress, bool *removed
     String error;
     LauncherPartitionTable current;
     if (!launcherPartitionReadCurrentUnchecked(current, &error)) {
-        launcherConsolePrintf("Partition table read failed: %s\n", error.c_str());
+        ML_TRACE("Partition table read failed: %s\n", error.c_str());
         ctx.error = LAUNCHER_UPDATE_ERROR_READ;
         return false;
     }
@@ -512,19 +513,20 @@ bool launcherUpdateRepairPartitionTable(uint32_t removeOtaAddress, bool *removed
     );
 
     if (!launcherPartitionValidate(target, &error)) {
-        launcherConsolePrintf("Partition table validation failed: %s\n", error.c_str());
+        ML_TRACE("Partition table validation failed: %s\n", error.c_str());
         ctx.error = LAUNCHER_UPDATE_ERROR_BAD_ARGUMENT;
         return false;
     }
 
+    if (removed && !launcherPartitionClearOtaBoot(target, &error)) return false;
     if (!launcherPartitionWriteGeneratedTable(target, &error, removed ? removeOtaAddress : 0)) {
-        launcherConsolePrintf("Partition table write failed: %s\n", error.c_str());
+        ML_TRACE("Partition table write failed: %s\n", error.c_str());
         ctx.error = LAUNCHER_UPDATE_ERROR_WRITE;
         return false;
     }
 
     if (removedOta) *removedOta = removed;
-    launcherConsolePrintf(
+    ML_TRACE(
         "Partition table updated: boot_repair=%d removed_ota=%d\n", repairBootPartitions, removed
     );
     return true;
@@ -533,7 +535,7 @@ bool launcherUpdateRepairPartitionTable(uint32_t removeOtaAddress, bool *removed
 bool launcherClearCoredump() {
     const esp_partition_t *partition =
         esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "coredump");
-    launcherConsolePrintf("Coredump partition address: 0x%08X\n", partition ? partition->address : 0);
+    ML_TRACE("Coredump partition address: 0x%08X\n", partition ? partition->address : 0);
     if (!partition) {
         launcherConsolePrintln("Failed to find coredump partition");
         log_e("Failed to find coredump partition");
@@ -577,7 +579,7 @@ bool launcherRawUpdateStream(
             return false;
         }
         if (launcherRawUpdateWrite(buffer, bytes_read) != static_cast<size_t>(bytes_read)) {
-            launcherConsolePrintf(
+            ML_TRACE(
                 "Update stream: flash write failed at partition offset 0x%08X (%s)\n",
                 (unsigned)written,
                 launcherUpdateLastErrorName()

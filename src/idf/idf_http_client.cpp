@@ -109,7 +109,7 @@ bool stringChunkCb(const uint8_t *data, size_t len, void *ctx) {
     if (sink->out->length() < sink->maxSize) {
         size_t available = sink->maxSize - sink->out->length();
         size_t toCopy = (len < available) ? len : available;
-        sink->out->concat(reinterpret_cast<const char *>(data), toCopy);
+        if (!sink->out->concat(reinterpret_cast<const char *>(data), toCopy)) return false;
     }
     return true;
 }

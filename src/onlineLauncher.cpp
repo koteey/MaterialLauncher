@@ -1,3 +1,5 @@
+#include "nvs_helpers.h"
+#include <psa/crypto.h>
 #include "onlineLauncher.h"
 #include "app_registry.h"
 #include "backup_manager.h"
@@ -6,6 +8,7 @@
 #include "idf/idf_update.h"
 #include "idf/idf_wifi.h"
 #include "idf/launcher_platform.h"
+#include "material_trace.h"
 #include "install_shared.h"
 #include "littlefs_patch.h"
 #include "mykeyboard.h"
@@ -41,9 +44,9 @@ bool wifiConnect(const String &ssid, int encryptation, bool isAP) {
         if (getWifiCredential(ssid, knownPwd)) {
             pwd = knownPwd;
             found = true;
-            launcherConsolePrintf("Found SSID: %s\n", ssid.c_str());
+            ML_TRACE("Found SSID: %s\n", ssid.c_str());
         }
-        launcherConsolePrintf("sdcardMounted: %d\n", sdcardMounted);
+        ML_TRACE("sdcardMounted: %d\n", sdcardMounted);
 
     Retry:
         if (!found || wrongPass) {
@@ -60,14 +63,14 @@ bool wifiConnect(const String &ssid, int encryptation, bool isAP) {
             if (!found) {
                 if (setWifiCredential(ssid, pwd)) {
                     found = true;
-                    launcherConsolePrintf("wifiConnect: ssid->%s, pwd->%s\n", ssid.c_str(), pwd.c_str());
+                    ML_TRACE("wifiConnect: ssid->%s, pwd->%s\n", ssid.c_str(), pwd.c_str());
                     saveConfigs();
                 } else {
                     launcherConsolePrintln("wifiConnect: failed to store new WiFi entry");
                 }
             } else if (wrongPass) {
                 if (setWifiCredential(ssid, pwd)) {
-                    launcherConsolePrintf("Mudou pwd de SSID: %s\n", ssid.c_str());
+                    ML_TRACE("Mudou pwd de SSID: %s\n", ssid.c_str());
                     saveConfigs();
                 }
             }
@@ -115,7 +118,7 @@ bool wifiConnect(const String &ssid, int encryptation, bool isAP) {
         RAM_LOG("before-wifi-start-ap");
         launcherWifiStartAp("Launcher", "", 6, 4);
         vTaskDelay(250 / portTICK_PERIOD_MS);
-        launcherConsolePrintf("IP: %s\n", launcherWifiApIp().c_str());
+        ML_TRACE("IP: %s\n", launcherWifiApIp().c_str());
     }
     launcherDelayMs(0);
     RAM_LOG("wifiConnect-end");
@@ -140,7 +143,7 @@ bool connectWifi() {
         if (!autoConnect) continue;
         String knownPwd;
         if (!getWifiCredential(networkSsid, knownPwd)) continue;
-        launcherConsolePrintf("Auto-connecting to saved SSID: %s\n", networkSsid.c_str());
+        ML_TRACE("Auto-connecting to saved SSID: %s\n", networkSsid.c_str());
         if (wifiConnect(networkSsid, static_cast<int>(networks[i].authmode))) return true;
         if (returnToMenu) return false;
     }
@@ -171,6 +174,52 @@ bool ensureWifiConnected(const String &ssid, int encryptation, bool isAP) {
 ** Function name: ota_function
 ** Description:   Start OTA function
 ***************************************************************************************/
+#include "catalog_entry.h"
+#include "readme_summary.h"
+// Catalog state is scoped to ota_function, never used by serial or WebUI.
+static const char collectionUrl[] =
+    "https://raw.githubusercontent.com/koteey/CYD-Firmware-Collection/main/SHA256SUMS";
+static String catalogUrl, catalogIndex;
+static bool openCollection(bool selfUpdate);
+
+bool collectionActive() { return !catalogIndex.isEmpty(); }
+bool customApiActive() { return catalogUrl.endsWith("/firmwares"); }
+
+static String hubEndpoint() {
+    return catalogUrl.endsWith("/firmwares") ? catalogUrl : String("https://api.launcherhub.net/firmwares");
+}
+
+static void chooseCustomCatalog() {
+    String saved = lnvs::getString("launcher", "catalogUrl", 221);
+    if (!saved.isEmpty()) {
+        int action = -1;
+        std::vector<Option> menu = {
+            {saved, [&]() { action = 1; }},
+            {ML_TEXT("Edit URL", "Изменить адрес"), [&]() { action = 2; }},
+            {ML_TEXT("Delete", "Удалить"), [&]() { action = 3; }},
+            {ML_TEXT("Back", "Назад"), []() {}}
+        };
+        loopOptions(menu);
+        if (action < 0) return;
+        if (action == 1) { catalogUrl = saved; return; }
+        if (action == 3) {
+            lnvs::Handle h("launcher", true);
+            if (h && lnvs::eraseKey(h.raw(), "catalogUrl")) h.commit();
+            return;
+        }
+    }
+    String url = keyboard(saved.length() ? saved : String("https://"), 220, "HTTPS: SHA256SUMS / firmwares");
+    url.trim();
+    if (url.isEmpty() || url == String(KEY_ESCAPE)) return;
+    if (url.length() > 8 && url.endsWith("/")) url += "SHA256SUMS";
+    if (!url.startsWith("https://") || url.length() > 220 || url.indexOf('@') >= 0 ||
+        url.indexOf(' ') >= 0 || url.indexOf('/', 8) <= 8) {
+        displayError(ML_TEXT("Invalid URL", "Неверная ссылка"));
+        return;
+    }
+    catalogUrl = url;
+}
+
 void ota_function() {
 #ifndef DISABLE_OTA
     if (!hostedWifiAvailable) {
@@ -180,7 +229,9 @@ void ota_function() {
     RAM_LOG("ota-start");
     bool fav = false;
     bool upd = false;
-    bool dwnUrl = false;
+    bool dwnUrl = false, custom = false, self = false;
+    catalogUrl = "";
+    catalogIndex = "";
     if (ensureWifiConnected()) {
         String dwnJsonPath = dwn_path;
         if (!dwnJsonPath.startsWith("/")) dwnJsonPath = "/" + dwnJsonPath;
@@ -193,15 +244,32 @@ void ota_function() {
                                fav = false;
                                upd = false;
                            }});
+        options.push_back({"CYD-Firmware-Collection", [&]() { catalogUrl = collectionUrl; }});
+        options.push_back({ML_TEXT("Custom endpoint", "Свой источник"), [&]() { custom = true; }});
+        options.push_back({ML_TEXT("Update launcher", "Обновить лаунчер"), [&]() { self = true; catalogUrl = collectionUrl; }});
         options.push_back({ML_TEXT("Download from URL", "Скачать по ссылке"), [&]() { dwnUrl = true; }});
         if (favorite.size() > 0)
             options.push_back({ML_TEXT("Favorite List", "Избранное"), [&]() { fav = true; }});
         if (hasDownloads)
             options.push_back({ML_TEXT("Check for Updates", "Проверить обновления"), [&]() { upd = true; }});
         options.push_back({ML_TEXT("Main Menu", "Главное меню"), [=]() { returnToMenu = true; }});
-        loopOptions(options, false);
-
-        if (returnToMenu) return;
+        if (loopOptions(options, false) < 0 || returnToMenu) return;
+        if (custom) {
+            chooseCustomCatalog();
+            if (catalogUrl.isEmpty()) return;
+        }
+        if (catalogUrl.length()) {
+            bool api = catalogUrl.endsWith("/firmwares");
+            bool ok = api ? GetJsonFromLauncherHub() : openCollection(self);
+            if (!ok) displayError(ML_TEXT("Catalog unavailable", "Ошибка каталога"));
+            else if (!self) {
+                if (custom) lnvs::setString("launcher", "catalogUrl", catalogUrl.c_str());
+                if (api || GetJsonFromLauncherHub()) loopFirmware();
+            }
+            catalogIndex = String();
+            catalogUrl = "";
+            return;
+        }
         if (dwnUrl) {
             downloadFileFromUrlPrompt("/");
             return;
@@ -269,7 +337,7 @@ String replaceChars(String input) {
     }
 
     for (size_t i = 0; i < input.length(); i++) {
-        if (input[i] < 32) { input.setCharAt(i, replacementChar); }
+        if (static_cast<uint8_t>(input[i]) < 32) { input.setCharAt(i, replacementChar); }
     }
 
     input.trim();
@@ -339,7 +407,7 @@ bool getRemoteFileSize(const String &url, size_t &size, const char *hwid = nullp
             (response.status == 0 || (response.status >= 300 && response.status < 400));
         if (attempt == 0 && shouldTryProxy) {
             activeUrl.replace("/download?", "/proxy?");
-            launcherConsolePrintf("Redirect not followed, falling back to /proxy for size probe\n");
+            ML_TRACE("Redirect not followed, falling back to /proxy for size probe\n");
             continue;
         }
         return false;
@@ -373,13 +441,13 @@ bool fileDownloadCb(const uint8_t *data, size_t len, void *ctx) {
     while (totalWrote < len) {
         const size_t part = min(sdWriteChunk, len - totalWrote);
         size_t wrote = download->file->write(data + totalWrote, part);
-        if (wrote != part) {
+        if (wrote == 0) {
             download->file->flush();
             vTaskDelay(pdMS_TO_TICKS(20));
             wrote = download->file->write(data + totalWrote, part);
         }
         if (wrote != part) {
-            launcherConsolePrintf(
+            ML_TRACE(
                 "Download: SD write failed at pos 0x%06X (%u/%u bytes)\n",
                 (unsigned)(download->downloaded + totalWrote),
                 (unsigned)wrote,
@@ -496,7 +564,7 @@ bool flashRawRangeFromHttp(
     rawHttpUpdatePrepare(update);
     LauncherHttpResponse response;
     RAM_LOG("flashRawRangeFromHttp-stream");
-    launcherConsolePrintf(
+    ML_TRACE(
         "HTTP install %u bytes, %s\n", (unsigned)imageSize, update.buffer ? "PSRAM" : "stream"
     );
     bool httpOk =
@@ -506,7 +574,7 @@ bool flashRawRangeFromHttp(
     if (ok && !appImage) {
         String patchError;
         if (!launcherPatchReducedLittlefsSuperblocks(target, &patchError)) {
-            launcherConsolePrintf(
+            ML_TRACE(
                 "LittleFS patch failed after HTTP copy label=%s offset=0x%08X size=0x%08X: %s\n",
                 target.label,
                 target.offset,
@@ -550,7 +618,7 @@ bool installFirmwareDynamic(
     }
 
     size_t updateSize = appSize;
-    String hwid = String(launcherWifiMac().c_str());
+    String hwid = customApiActive() ? String() : String(launcherWifiMac().c_str());
     if (updateSize == 0) {
         size_t remoteSize = 0;
         if (!getRemoteFileSize(fileAddr, remoteSize, hwid.c_str())) {
@@ -693,17 +761,17 @@ bool getInfo(
     resetTftDisplay();
     tft->setTextSize(_fm);
     tft->drawRoundRect(5, 5, tftWidth - 10, tftHeight - 10, 5, FGCOLOR);
-    tft->drawCentreString("Getting info from", tftWidth / 2, tftHeight / 3, 1);
-    tft->drawCentreString("LauncherHub", tftWidth / 2, tftHeight / 3 + _fm * 9, 1);
+    tft->drawCentreString(ML_TEXT("Loading", "Загрузка"), tftWidth / 2, tftHeight / 3, 1);
+    tft->drawCentreString(catalogUrl.length() ? "HTTPS" : "LauncherHub", tftWidth / 2, tftHeight / 3 + _fm * 9, 1);
     tft->display(false);
     tft->setCursor(18, tftHeight / 3 + _fm * 9 * 2);
-    const uint8_t maxAttempts = 5;
+    const uint8_t maxAttempts = 2;
     for (uint8_t attempt = 0; attempt < maxAttempts; ++attempt) {
         String payload;
         LauncherHttpResponse resp;
-        launcherConsolePrintf("getInfo: GET attempt %u url_len=%u\n", attempt + 1, serverUrl.length());
+        ML_TRACE("getInfo: GET attempt %u url_len=%u\n", attempt + 1, serverUrl.length());
         if (launcherHttpGetToString(serverUrl.c_str(), payload, 65536, &resp)) {
-            launcherConsolePrintf("getInfo: GET ok status=%d bytes=%u\n", resp.status, payload.length());
+            ML_TRACE("getInfo: GET ok status=%d bytes=%u\n", resp.status, payload.length());
             _doc.clear();
             RAM_LOG("getInfo-before-parse");
             DeserializationError error =
@@ -729,7 +797,7 @@ bool getInfo(
         } else {
             reason = String("Net err ") + resp.transport_error;
         }
-        launcherConsolePrintf(
+        ML_TRACE(
             "getInfo: GET failed attempt=%u status=%d transport=%d\n",
             attempt + 1,
             resp.status,
@@ -785,6 +853,165 @@ String encodeQueryValue(const String &value) {
     return encoded;
 }
 
+static bool catalogPage(uint8_t page, String query) {
+    std::vector<String> names;
+    CatalogEntry e;
+    unsigned pos = 0;
+    query.toLowerCase();
+    while (e.next(catalogIndex, pos)) {
+        if (e.project == "MaterialLauncher" || e.project == "Launcher" || e.project == "CYD Emulator") continue;
+        String lower = e.project;
+        lower.toLowerCase();
+        if (query.length() && lower.indexOf(query) < 0) continue;
+        if (std::find(names.begin(), names.end(), e.project) == names.end()) names.push_back(e.project);
+    }
+    std::sort(names.begin(), names.end());
+    doc.clear();
+    total_firmware = names.size();
+    num_pages = (total_firmware + 9) / 10;
+    current_page = page;
+    doc["page_size"] = 10;
+    doc["page"] = page;
+    doc["total"] = total_firmware;
+    JsonArray items = doc["items"].to<JsonArray>();
+    for (unsigned i = (page - 1) * 10; i < names.size() && items.size() < 10; ++i) {
+        JsonObject obj = items.add<JsonObject>();
+        obj["fid"] = names[i];
+        obj["name"] = names[i];
+        obj["author"] = catalogUrl == collectionUrl ? "CYD" : "HTTPS";
+    }
+    return !doc.overflowed();
+}
+
+static bool checkDigest(const String &path, const String &expected) {
+    File file = SDM.open(path);
+    if (!file || !file.size()) return false;
+    psa_hash_operation_t op = PSA_HASH_OPERATION_INIT;
+    if (psa_crypto_init() != PSA_SUCCESS || psa_hash_setup(&op, PSA_ALG_SHA_256) != PSA_SUCCESS) return false;
+    uint8_t buf[512], hash[32];
+    size_t left = file.size(), len = 0;
+    while (left) {
+        size_t n = file.read(buf, min(left, sizeof(buf)));
+        if (!n || psa_hash_update(&op, buf, n) != PSA_SUCCESS) break;
+        left -= n;
+        yield();
+    }
+    bool ok = !left && psa_hash_finish(&op, hash, sizeof(hash), &len) == PSA_SUCCESS && len == 32;
+    psa_hash_abort(&op);
+    if (!ok) return false;
+    char hex[65];
+    for (int i = 0; i < 32; ++i) snprintf(hex + i * 2, 3, "%02x", hash[i]);
+    return expected == hex;
+}
+
+static String catalogFileUrl(const String &relative) {
+    String path = encodeQueryValue(relative);
+    path.replace("%2F", "/");
+    return catalogUrl.substring(0, catalogUrl.lastIndexOf('/') + 1) + path;
+}
+
+// Only load the current BIN's sibling. The directory key also caches a
+// missing README until we leave the folder. Never use its contents for OTA.
+void loadCatalogDescription(String file, String &folder, String &description) {
+    file.remove(file.lastIndexOf('/') + 1);
+    if (folder == file) return;
+    folder = file;
+    description = "";
+    String md;
+    if (!launcherHttpGetToString(catalogFileUrl(folder + "README.md").c_str(), md, 3072)) return;
+    description = readmeSummary(md);
+}
+
+static bool fetchCatalogFile(const CatalogEntry &e, const String &target) {
+    if (!sdcardMounted && !setupSdCard()) { displayError(ML_TEXT("Insert SD", "Вставь SD")); return false; }
+    if (SDM.exists(target)) {
+        if (checkDigest(target, e.digest)) return true;
+        displayError(ML_TEXT("File already exists", "Другой файл с таким именем уже есть"));
+        return false;
+    }
+    int slash = target.lastIndexOf('/');
+    String dir = target.substring(0, slash);
+    if (slash > 0 && !SDM.exists(dir) && !SDM.mkdir(dir)) return false;
+    String tmp = target + ".part";
+    if (SDM.exists(tmp)) { displayError(ML_TEXT("Remove .part file", "Удали старый файл .part")); return false; }
+    File f = SDM.open(tmp, FILE_WRITE);
+    if (!f) { displayError(ML_TEXT("SD write error", "Ошибка записи на SD")); return false; }
+    String url = catalogFileUrl(e.path);
+    LauncherHttpResponse resp;
+    FileDownloadContext sink = {&f, 0, 0, 0, &resp};
+    prog_handler = 2;
+    pauseInputHandlerTask();
+    bool ok = launcherHttpGetStream(url.c_str(), fileDownloadCb, &sink, &resp) && resp.status == 200;
+    f.close();
+    resumeInputHandlerTask();
+    displayRedStripe(ML_TEXT("Verifying SHA-256", "Проверка SHA-256"));
+    if (!ok || !checkDigest(tmp, e.digest) || !SDM.rename(tmp, target)) {
+        SDM.remove(tmp);
+        displayError(ML_TEXT("Download or SHA-256 error", "Ошибка загрузки или SHA-256"));
+        return false;
+    }
+    return true;
+}
+
+void collectionAction(const String &file, int action) {
+    CatalogEntry e;
+    unsigned pos = 0;
+    while (e.next(catalogIndex, pos)) {
+        if (e.path != file) continue;
+        String folder = action == 2 ? "/favs" : dwn_path;
+        if (!folder.startsWith("/")) folder = "/" + folder;
+        if (!folder.endsWith("/")) folder += "/";
+        String target = folder + replaceChars(e.leaf);
+        if (!fetchCatalogFile(e, target)) return;
+        if (action) { displayMsg(ML_TEXT("Saved", "Сохранено")); return; }
+        String label = sdFirmwareUpdateTarget(target);
+        if (label.length()) {
+            int mode = 0;
+            std::vector<Option> actions = {
+                {ML_TEXT("Cancel", "Отмена"), []() {}},
+                {String(ML_TEXT("Update ", "Обновить ")) + launcherAppDisplayNameForLabel(label.c_str()), [&]() { mode = 1; }},
+                {ML_TEXT("New install", "Новая установка"), [&]() { mode = 2; }}
+            };
+            loopOptions(actions);
+            if (!mode) return;
+            if (mode == 2) label = "";
+        }
+        updateFromSD(target, label);
+        return;
+    }
+}
+
+static bool openCollection(bool selfUpdate) {
+    displayRedStripe(ML_TEXT("Loading catalog", "Загрузка каталога"));
+    if (!launcherHttpGetToString(catalogUrl.c_str(), catalogIndex, 32769) || catalogIndex.length() > 32768) return false;
+    CatalogEntry e;
+    unsigned pos = 0;
+    if (!e.next(catalogIndex, pos)) return false;
+    if (!selfUpdate) return true;
+    if (catalogUrl != collectionUrl) return false;
+    CatalogEntry latest;
+    int version = 0;
+    do {
+        int n = e.launcherVersion();
+        if (n > version) { latest = e; version = n; }
+    } while (e.next(catalogIndex, pos));
+    if (!version) return false;
+    if (version <= 6) {
+        displayMsg(ML_TEXT("No newer version", "Новых версий нет"));
+        return true;
+    }
+    bool confirmed = false;
+    std::vector<Option> menu = {
+        {ML_TEXT("Cancel", "Отмена"), []() {}},
+        {String(ML_TEXT("Update launcher to v", "Обновить лаунчер до v")) + version, [&]() { confirmed = true; }}
+    };
+    loopOptions(menu);
+    if (!confirmed) return true;
+    String path = "/.ml-" + latest.digest.substring(0, 12) + ".update";
+    if (fetchCatalogFile(latest, path)) stageLauncherUpdate(path);
+    return true;
+}
+
 String normalizeExtraQuery(String extra) {
     extra.trim();
     while (extra.startsWith("/") || extra.startsWith("\\")) { extra.remove(0, 1); }
@@ -794,6 +1021,7 @@ String normalizeExtraQuery(String extra) {
 }
 
 bool GetJsonFromLauncherHub(uint8_t page, const String &order, bool star, const String &query) {
+    if (collectionActive()) return catalogPage(page, query);
     String q = "&order_by=" + order;
     q += page > 1 ? "&page=" + String(page) : "";
     q += query.length() > 0 ? "&q=" + encodeQueryValue(query) : "";
@@ -801,12 +1029,13 @@ bool GetJsonFromLauncherHub(uint8_t page, const String &order, bool star, const 
 #ifdef OTA_EXTRA
     q += normalizeExtraQuery(String(OTA_EXTRA));
 #endif
-    String serverUrl = "https://api.launcherhub.net/firmwares?category=" + ota_tag + q;
+    String serverUrl = hubEndpoint() + "?category=" + ota_tag + q;
 
     JsonDocument filter;
     buildFirmwareListFilter(filter);
     int status = 0;
     if (getInfo(serverUrl, doc, &filter, &status)) {
+        if (!doc["items"].is<JsonArray>() || doc["page_size"].as<int>() <= 0) return false;
         total_firmware = doc["total"].as<int>();
         num_pages = doc["total"].as<int>() / doc["page_size"].as<int>();
         current_page = page;
@@ -825,7 +1054,21 @@ bool GetJsonFromLauncherHub(uint8_t page, const String &order, bool star, const 
 }
 JsonDocument getVersionInfo(const String &fid) {
     JsonDocument versions(launcherJsonAllocator());
-    String serverUrl = "https://api.launcherhub.net/firmwares?fid=" + fid;
+    if (collectionActive()) {
+        versions["name"] = fid;
+        versions["fid"] = fid;
+        JsonArray list = versions["versions"].to<JsonArray>();
+        CatalogEntry e;
+        unsigned pos = 0;
+        while (e.next(catalogIndex, pos)) {
+            if (e.project != fid) continue;
+            JsonObject v = list.add<JsonObject>();
+            v["version"] = e.leaf;
+            v["file"] = e.path;
+        }
+        return versions;
+    }
+    String serverUrl = hubEndpoint() + "?fid=" + fid;
     if (!getInfo(serverUrl, versions))
         displayError(ML_TEXT("Version fetch Failed", "Ошибка загрузки версии"));
     return versions;
@@ -856,7 +1099,7 @@ static String resolveDataPartitionSource(JsonObject part, JsonObject sources) {
 void installFirmwareFromManifest(const String &fid, const String &version, String installedName) {
     JsonDocument detail(launcherJsonAllocator());
     String serverUrl =
-        "https://api.launcherhub.net/firmwares?fid=" + fid + "&version=" + encodeQueryValue(version);
+        hubEndpoint() + "?fid=" + fid + "&version=" + encodeQueryValue(version);
     if (!getInfo(serverUrl, detail)) {
         displayError(ML_TEXT("Install info failed", "Нет данных установки"));
         return;
@@ -985,7 +1228,7 @@ void installFirmwareFromManifest(const String &fid, const String &version, Strin
 ** Description:   Downloads the firmware and save into the SDCard
 ***************************************************************************************/
 void saveDownloadedFirmware(const String &folder, const String &fid, const String &version) {
-    if (fid.isEmpty() || version.isEmpty()) return;
+    if (customApiActive() || fid.isEmpty() || version.isEmpty()) return;
     if (!setupSdCard()) return;
     String path = folder;
     if (!path.startsWith("/")) path = "/" + path;
@@ -1132,7 +1375,7 @@ static bool mergedDownloadCb(const uint8_t *data, size_t len, void *ctx) {
             written = d->file->write(data + totalWrote, part);
         }
         if (written != part) {
-            launcherConsolePrintf(
+            ML_TRACE(
                 "Merge: SD write failed at pos 0x%06X (%u/%u bytes)\n",
                 (unsigned)(*d->pos + totalWrote),
                 (unsigned)written,
@@ -1196,7 +1439,7 @@ static bool reportDownloadOutcome(
 // Pads the merged file with 0xFF from the current write position up to `target`.
 static bool padMergedFile(File &file, size_t &pos, size_t target) {
     if (pos > target) {
-        launcherConsolePrintf(
+        ML_TRACE(
             "Merge: overlap while placing source at 0x%06X (pos 0x%06X)\n", (unsigned)target, (unsigned)pos
         );
         return false; // components overlap: malformed manifest
@@ -1224,7 +1467,7 @@ static bool padMergedFile(File &file, size_t &pos, size_t target) {
             written = file.write(ff, chunk);
         }
         if (written != chunk) {
-            launcherConsolePrintf(
+            ML_TRACE(
                 "Merge: SD write failed while padding to 0x%06X (pos 0x%06X)\n",
                 (unsigned)target,
                 (unsigned)pos
@@ -1248,7 +1491,9 @@ static String buildSourceUrl(const String &fid, const String &sourceUrl, bool us
     String url = sourceUrl;
     if (!url.startsWith("http")) url = M5_SERVER_PATH + url;
     if (useProxy && !fid.isEmpty()) {
-        url = String("https://api.launcherhub.net/download?fid=") + fid + "&file=" + url;
+        String root = hubEndpoint();
+        root.remove(root.length() - 9);
+        url = root + "/download?fid=" + fid + "&file=" + url;
     }
     return url;
 }
@@ -1288,7 +1533,7 @@ static bool mergeSourceIntoFile(
         if (attempt == 0 && ctx.sourceWritten == 0 && unfollowedRedirect &&
             activeUrl.indexOf("/download?") >= 0) {
             activeUrl.replace("/download?", "/proxy?");
-            launcherConsolePrintf("Redirect not followed, falling back to /proxy for source download\n");
+            ML_TRACE("Redirect not followed, falling back to /proxy for source download\n");
             continue;
         }
         return false;
@@ -1377,7 +1622,7 @@ static bool __attribute__((noinline)) downloadSplitFirmware(
         if (ok && hasData) {
             if (dataOffset == 0) dataOffset = firstDataPartitionOffsetFromTable(ptable, sizeof(ptable));
             if (dataOffset == 0 || dataOffset < pos) {
-                launcherConsolePrintf(
+                ML_TRACE(
                     "Merge: could not resolve data partition offset (0x%06X)\n", (unsigned)dataOffset
                 );
                 ok = false;
@@ -1438,7 +1683,7 @@ void downloadFirmware(
     if (folder_name.length() > 2) {
         if (!SDM.exists(folder_name)) {
             if (!SDM.mkdir(folder_name)) {
-                launcherConsolePrintf("Download: Couldn't create folder '%s'\n", folder_name.c_str());
+                ML_TRACE("Download: Couldn't create folder '%s'\n", folder_name.c_str());
                 displayError("Can't create: '" + folder_name + "'");
                 return;
             }
@@ -1453,7 +1698,7 @@ void downloadFirmware(
     if (!fid.isEmpty() && !version.isEmpty()) {
         JsonDocument detail(launcherJsonAllocator());
         String infoUrl =
-            "https://api.launcherhub.net/firmwares?fid=" + fid + "&version=" + encodeQueryValue(version);
+            hubEndpoint() + "?fid=" + fid + "&version=" + encodeQueryValue(version);
         if (getInfo(infoUrl, detail)) {
             JsonObject install = detail["version"]["install"].as<JsonObject>();
             JsonObject sources = install["sources"].as<JsonObject>();
@@ -1473,7 +1718,7 @@ void downloadFirmware(
 retry:
     file = SDM.open(filePath, FILE_WRITE);
     if (!file) {
-        launcherConsolePrintf("Download: Couldn't create file %s", filePath.c_str());
+        ML_TRACE("Download: Couldn't create file %s", filePath.c_str());
         displayError(ML_TEXT("Fail creating file.", "Ошибка создания файла"));
         return;
     }
@@ -1482,10 +1727,10 @@ retry:
     pauseInputHandlerTask();
     RAM_LOG("downloadFirmware-before-httpGetStream");
     FileDownloadContext download = {&file, 0, 0, 0, &response};
-    String hwid = launcherWifiMac().c_str();
+    String hwid = customApiActive() ? "" : launcherWifiMac().c_str();
     bool ok =
         launcherHttpGetStream(fileAddr.c_str(), fileDownloadCb, &download, &response, "HWID", hwid.c_str());
-    launcherConsolePrintf(
+    ML_TRACE(
         "downloadFirmware: ok=%d status=%d transport_error=%d content_length=%lld downloaded=%u\n",
         (int)ok,
         response.status,
@@ -1509,7 +1754,7 @@ retry:
         // to /proxy instead of just repeating the doomed request.
         if (response.status >= 300 && response.status < 400 && fileAddr.indexOf("/download?") >= 0) {
             fileAddr.replace("/download?", "/proxy?");
-            launcherConsolePrintf("Redirect not followed, falling back to /proxy for SD download\n");
+            ML_TRACE("Redirect not followed, falling back to /proxy for SD download\n");
         }
         goto retry;
     }
@@ -1557,7 +1802,7 @@ bool downloadFileFromUrlPrompt(String destFolder) {
     prog_handler = 2;
     pauseInputHandlerTask();
     FileDownloadContext download = {&file, 0, 0, 0, &response};
-    String hwid = launcherWifiMac().c_str();
+    String hwid = customApiActive() ? "" : launcherWifiMac().c_str();
     bool ok = launcherHttpGetStream(url.c_str(), fileDownloadCb, &download, &response, "HWID", hwid.c_str());
     file.flush();
     file.close();
@@ -1734,7 +1979,7 @@ bool installFAT_OTA(String file, uint32_t offset, uint32_t size, const char *lab
     if (ok) {
         String patchError;
         if (!launcherPatchReducedLittlefsSuperblocks(partition->address, partition->size, &patchError)) {
-            launcherConsolePrintf(
+            ML_TRACE(
                 "LittleFS patch failed after FAT OTA label=%s: %s\n", label, patchError.c_str()
             );
             ok = false;

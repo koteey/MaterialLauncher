@@ -65,7 +65,10 @@ def prepare_www_files():
     for extension in filetypes_to_gzip:
         files_to_gzip.extend(glob.glob(join(data_src_dir, "*." + extension)))
 
-    files_checksum = hash_files(files_to_gzip)
+    # Include the cached Terser output in the cache key. The source remains
+    # editable; stale generated JS must never replace a newer scripts.js.
+    min_js = join(env.get("PROJECT_DIR"), "support_files", "scripts.min.js")
+    files_checksum = hash_files(files_to_gzip + ([min_js] if exists(min_js) else []))
     if files_checksum == checksum and exists(HEADER_FILE):
         print("[GZIP & EMBED INTO HEADER] - Nothing to process.")
         return
@@ -87,7 +90,13 @@ def prepare_www_files():
             file_name = basename(file)
             # Keep source local and make the gzip stream deterministic.
             with open(file, "rb") as src, open(gz_file, "wb") as dst:
-                dst.write(gzip.compress(src.read(), compresslevel=9, mtime=0))
+                payload = src.read()
+                if file_name == "scripts.js" and exists(min_js):
+                    script_hash = hashlib.sha256(payload.replace(b"\r\n", b"\n")).hexdigest()
+                    if script_hash == "35df9916bf57acac08c51b08f079794b25be29c48342fc9994c99f3812152bf6":
+                        with open(min_js, "rb") as js:
+                            payload = js.read()
+                dst.write(gzip.compress(payload, compresslevel=9, mtime=0))
 
             with open(gz_file, "rb") as gz:
                 compressed_data = gz.read()

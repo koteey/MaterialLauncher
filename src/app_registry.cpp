@@ -5,6 +5,7 @@
 #include "firmware_metadata.h"
 #include "firmware_icon.h"
 #include "idf/launcher_platform.h"
+#include "material_trace.h"
 #include "mykeyboard.h"
 #include "nvs_helpers.h"
 #include "settings.h"
@@ -53,7 +54,7 @@ bool saveNvsString(const char *key, const String &value) {
 
     bool ok = value.isEmpty() ? lnvs::eraseKey(handle.raw(), key)
                               : lnvs::setString(handle.raw(), key, value.c_str());
-    if (!ok) launcherConsolePrintf("App registry: write failed key=%s\n", key);
+    if (!ok) ML_TRACE("App registry: write failed key=%s\n", key);
     return ok && handle.commit();
 }
 
@@ -103,7 +104,7 @@ bool saveAppNameForLabel(const char *label, const String &name) {
     }
 
     bool ok = lnvs::setString(kNamespace, label, storedName.c_str());
-    if (!ok) launcherConsolePrintf("App registry: save failed label=%s\n", label);
+    if (!ok) ML_TRACE("App registry: save failed label=%s\n", label);
     return ok;
 }
 
@@ -305,9 +306,9 @@ bool launcherSaveAppMetadata(const LauncherAppMetadata &app) {
     if (saved) {
         const String key = firmwareMetadataKey(app.sourceFile.isEmpty() ? String("installed:") + app.label : app.sourceFile);
         if (!saveNvsString(dataKeyForLabel("m_", app.label.c_str()).c_str(), key))
-            launcherConsolePrintf("App registry: metadata key save failed label=%s\n", app.label.c_str());
+            ML_TRACE("App registry: metadata key save failed label=%s\n", app.label.c_str());
     }
-    launcherConsolePrintf(
+    ML_TRACE(
         "App registry: save label=%s name=%s fat=%s spiffs=%s appNum=%s source=%s ok=%d\n",
         app.label.c_str(),
         app.name.c_str(),
@@ -332,7 +333,7 @@ bool launcherRemoveAppMetadata(const char *label) {
         ok = lnvs::eraseKey(handle.raw(), dataKeyForLabel(prefix, label).c_str());
     }
     if (ok) ok = handle.commit();
-    if (!ok) launcherConsolePrintf("App registry: remove failed label=%s\n", label);
+    if (!ok) ML_TRACE("App registry: remove failed label=%s\n", label);
     return ok;
 }
 
@@ -482,7 +483,7 @@ std::vector<LauncherAppMetadata> launcherListInstalledApps() {
         app.appNum = loadAppNumForLabel(entry.label);
         app.sourceFile = loadSourceFileForLabel(entry.label);
         app.metadataKey = loadMetadataKeyForLabel(entry.label, app.sourceFile, app.appNum);
-        launcherConsolePrintf("App menu item: label=%s name=%s\n", app.label.c_str(), app.name.c_str());
+        ML_TRACE("App menu item: label=%s name=%s\n", app.label.c_str(), app.name.c_str());
         apps.push_back(app);
     }
     return apps;
@@ -626,7 +627,7 @@ bool launcherDeleteAppByLabel(const char *label) {
     for (const LauncherPartitionEntry &removed : removedEntries) {
         esp_err_t err = esp_flash_erase_region(nullptr, removed.offset, removed.size);
         if (err != ESP_OK) {
-            launcherConsolePrintf(
+            ML_TRACE(
                 "Partition erase failed label=%s offset=0x%08X size=0x%08X err=%d\n",
                 removed.label,
                 removed.offset,

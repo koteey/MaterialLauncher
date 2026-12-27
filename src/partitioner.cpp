@@ -6,6 +6,7 @@
 #include "esp_heap_caps.h"
 #include "idf/idf_update.h"
 #include "idf/launcher_platform.h"
+#include "material_trace.h"
 #include "littlefs_patch.h"
 #include "mykeyboard.h"
 #include "partition_table_model.h"
@@ -339,7 +340,7 @@ void showPartitionDetails(const LauncherPartitionEntry &entry) {
     tftprintln(String("Status: ") + (isProtectedPartition(entry) ? "protected" : "editable"), 8);
     tft->setTextColor(ALCOLOR);
     tftprintln("Press Select", 8);
-    launcherConsolePrintf(
+    ML_TRACE(
         "Partition label=%s type=0x%02X subtype=0x%02X offset=0x%08X size=0x%08X flags=0x%08X protected=%d\n",
         entry.label,
         entry.type,
@@ -362,7 +363,7 @@ void showFreeRangeDetails(const LauncherPartitionRange &range) {
     tftprintln(String("End: ") + hex32(range.offset + range.size), 8);
     tft->setTextColor(ALCOLOR);
     tftprintln("Press Select", 8);
-    launcherConsolePrintf(
+    ML_TRACE(
         "Free range offset=0x%08X size=0x%08X end=0x%08X\n",
         range.offset,
         range.size,
@@ -402,7 +403,7 @@ String sanitizePartitionLabel(const String &value) {
 bool validateOrShow(const LauncherPartitionTable &table) {
     String error;
     if (launcherPartitionValidate(table, &error)) return true;
-    launcherConsolePrintf("Partition validation failed: %s\n", error.c_str());
+    ML_TRACE("Partition validation failed: %s\n", error.c_str());
     displayError(error.length() ? error : ML_TEXT("Invalid partition", "Неверный раздел"));
     return false;
 }
@@ -410,7 +411,7 @@ bool validateOrShow(const LauncherPartitionTable &table) {
 bool compactOrShow(LauncherPartitionTable &table) {
     String error;
     if (launcherPartitionCompact(table, &error)) return true;
-    launcherConsolePrintf("Partition compact failed: %s\n", error.c_str());
+    ML_TRACE("Partition compact failed: %s\n", error.c_str());
     displayError(error.length() ? error : ML_TEXT("Compact failed", "Ошибка уплотнения"));
     return false;
 }
@@ -567,7 +568,7 @@ bool createPartition(
         }
     } else {
         if (!findFreeSliderRange(table, requestedSize, alignment, range, &error)) {
-            launcherConsolePrintf("Partition range selection failed: %s\n", error.c_str());
+            ML_TRACE("Partition range selection failed: %s\n", error.c_str());
             displayError(error.length() ? error : ML_TEXT("No free range", "Нет места"));
             return false;
         }
@@ -607,7 +608,7 @@ bool createPartition(
     }
 
     if (!launcherPartitionAdd(edited, created, &error)) {
-        launcherConsolePrintf("Partition create failed: %s\n", error.c_str());
+        ML_TRACE("Partition create failed: %s\n", error.c_str());
         displayError(error.length() ? error : ML_TEXT("Create failed", "Ошибка создания"));
         return false;
     }
@@ -639,7 +640,7 @@ bool wipeFlashMemory() {
     String error;
     LauncherPartitionTable current;
     if (!launcherPartitionReadCurrent(current, &error)) {
-        launcherConsolePrintf("Partition table read failed: %s\n", error.c_str());
+        ML_TRACE("Partition table read failed: %s\n", error.c_str());
         displayError(error.length() ? error : ML_TEXT("Read failed", "Ошибка чтения"));
         return false;
     }
@@ -660,7 +661,7 @@ bool wipeFlashMemory() {
 
     displayRedStripe(ML_TEXT("Writing table", "Запись таблицы"));
     if (!launcherPartitionWriteGeneratedTable(target, &error)) {
-        launcherConsolePrintf("Partition table write failed: %s\n", error.c_str());
+        ML_TRACE("Partition table write failed: %s\n", error.c_str());
         displayError(error.length() ? error : ML_TEXT("Write failed", "Ошибка записи"));
         return false;
     }
@@ -687,7 +688,7 @@ bool formatNvsPartition() {
     displayRedStripe(ML_TEXT("Formatting NVS", "Форматирование NVS"));
     esp_err_t err = nvs_flash_deinit();
     if (err != ESP_OK && err != ESP_ERR_NVS_NOT_INITIALIZED) {
-        launcherConsolePrintf("NVS deinit failed: %s\n", esp_err_to_name(err));
+        ML_TRACE("NVS deinit failed: %s\n", esp_err_to_name(err));
     }
 
     if (!launcherUpdateErasePartition(partition)) {
@@ -733,21 +734,21 @@ bool applyPartitionChanges(const LauncherPartitionTable &table) {
     String error;
     LauncherPartitionTable current;
     if (!launcherPartitionReadCurrent(current, &error)) {
-        launcherConsolePrintf("Partition table read failed: %s\n", error.c_str());
+        ML_TRACE("Partition table read failed: %s\n", error.c_str());
         displayError(error.length() ? error : ML_TEXT("Read failed", "Ошибка чтения"));
         return false;
     }
 
     displayRedStripe(ML_TEXT("Optimizing flash", "Перенос разделов"));
     if (!launcherPartitionMigrateMovedData(current, target, &error)) {
-        launcherConsolePrintf("Partition data move failed: %s\n", error.c_str());
+        ML_TRACE("Partition data move failed: %s\n", error.c_str());
         displayError(error.length() ? error : ML_TEXT("Move failed", "Ошибка переноса"));
         return false;
     }
 
     displayRedStripe(ML_TEXT("Writing table", "Запись таблицы"));
     if (!launcherPartitionWriteGeneratedTable(target, &error)) {
-        launcherConsolePrintf("Partition table write failed: %s\n", error.c_str());
+        ML_TRACE("Partition table write failed: %s\n", error.c_str());
         displayError(error.length() ? error : ML_TEXT("Write failed", "Ошибка записи"));
         return false;
     }
@@ -767,20 +768,20 @@ void partList() {
     String error;
     returnToMenu = false;
     if (!launcherPartitionReadCurrent(table, &error)) {
-        launcherConsolePrintf("Partition table read failed: %s\n", error.c_str());
+        ML_TRACE("Partition table read failed: %s\n", error.c_str());
         displayError(error.length() ? error : ML_TEXT("Partition read failed", "Ошибка чтения раздела"));
         return;
     }
 
     while (idx >= 0 && returnToMenu == false) {
-        launcherConsolePrintf(
+        ML_TRACE(
             "Partitions found: %d, flash size: 0x%08X\n", table.entries.size(), table.flashSize
         );
         std::vector<Option> partitionOptions;
         partitionOptions.push_back({ML_TEXT("* Partition Scheme", "* Схема разделов"), []() { yield(); }});
         for (const LauncherPartitionEntry &entry : table.entries) {
             if (entry.offset < 0x10000 || launcherPartitionIsProtectedApp(entry)) continue;
-            launcherConsolePrintf(
+            ML_TRACE(
                 "%s label=%s type=%s subtype=%s offset=%s size=%s (%s)\n",
                 isProtectedPartition(entry) ? "*" : " ",
                 entry.label,
@@ -977,7 +978,7 @@ void dumpPartition(const char *partitionLabel, const char *outputPath) {
     const esp_partition_t *partition =
         esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, partitionLabel);
     if (partition == NULL) {
-        launcherConsolePrintf("Partição %s não encontrada\n", partitionLabel);
+        ML_TRACE("Partição %s não encontrada\n", partitionLabel);
         return;
     }
 
@@ -994,11 +995,11 @@ void dumpPartition(const char *partitionLabel, const char *outputPath) {
 
     File outputFile = SDM.open(output.c_str(), FILE_WRITE, true);
     if (!outputFile) {
-        launcherConsolePrintf("Falha ao abrir o arquivo %s no cartão SD\n", outputPath);
+        ML_TRACE("Falha ao abrir o arquivo %s no cartão SD\n", outputPath);
         return;
     }
 
-    launcherConsolePrintf("Iniciando dump da partição %s para o arquivo %s\n", partitionLabel, outputPath);
+    ML_TRACE("Iniciando dump da partição %s para o arquivo %s\n", partitionLabel, outputPath);
 
     const size_t bufferSize = 1024; // Ajuste conforme necessário
     uint8_t buffer[1024];
@@ -1010,7 +1011,7 @@ void dumpPartition(const char *partitionLabel, const char *outputPath) {
         bytesToRead = (offset + bufferSize > partition->size) ? (partition->size - offset) : bufferSize;
         result = esp_partition_read(partition, offset, buffer, bytesToRead);
         if (result != ESP_OK) {
-            launcherConsolePrintf(
+            ML_TRACE(
                 "Erro ao ler a partição %s no offset %d (código de erro: %d)\n",
                 partitionLabel,
                 offset,
@@ -1025,7 +1026,7 @@ void dumpPartition(const char *partitionLabel, const char *outputPath) {
     outputFile.close();
     displayMsg("    Complete!    ");
     displayMsg(output);
-    launcherConsolePrintf("Dump da partição %s para o arquivo %s concluído\n", partitionLabel, outputPath);
+    ML_TRACE("Dump da partição %s para o arquivo %s concluído\n", partitionLabel, outputPath);
 
     bool attach = false;
     options = {
@@ -1094,6 +1095,10 @@ void partitionCrawler() {
         return;
     }
 
+    if (running_partition->size > test_partition->size) {
+        displayError(ML_TEXT("Image too large", "Образ слишком большой"));
+        return;
+    }
     ESP_LOGI(TAG, "Erasing test partition");
     if (!launcherUpdateErasePartition(test_partition)) {
         ESP_LOGE(TAG, "Failed to erase test partition");
@@ -1150,7 +1155,7 @@ bool attachPartition(const String &_from, String _to) {
     size_t offset = 0;
     uint8_t bytes[16];
     uint8_t buff[bufSize]; // on-demand copy buffer (was a resident global, see docs/milestone_2.md)
-    launcherConsolePrintf("From: %s\nTo: %s\n", _from.c_str(), _to.c_str());
+    ML_TRACE("From: %s\nTo: %s\n", _from.c_str(), _to.c_str());
     File to = SDM.open(_to, FILE_READ);
     if (!to) {
         displayError(ML_TEXT("Can't open target", "Не открыть назначение"));
@@ -1172,7 +1177,7 @@ bool attachPartition(const String &_from, String _to) {
                 // Offset is a uint32 at bytes 4-7, little-endian (ESP-IDF partition table format)
                 offset = (uint32_t)bytes[0x04] | ((uint32_t)bytes[0x05] << 8) |
                          ((uint32_t)bytes[0x06] << 16) | ((uint32_t)bytes[0x07] << 24);
-                launcherConsolePrintf("offset=%d\n", offset);
+                ML_TRACE("offset=%d\n", offset);
             }
         }
     }
@@ -1341,7 +1346,7 @@ bool attachPartition(const String &_from, String _to) {
     from.close();
     target.close();
 
-    launcherConsolePrintf(
+    ML_TRACE(
         "Partition data from '%s' attached at offset 0x%X into '%s'\n",
         _from.c_str(),
         (unsigned int)offset,

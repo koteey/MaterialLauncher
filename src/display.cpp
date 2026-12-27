@@ -377,41 +377,63 @@ void initDisplayLoop() {
     returnToMenu = true;
 }
 
-/***************************************************************************************
-** Function name: displayCurrentVersion
-** Description:   Display Version on Screen before instalation
-***************************************************************************************/
-void displayCurrentVersion(
-    const String &name, const String &author, const String &version, const String &published_at,
-    int versionIndex, JsonArray versions
+// Consume one visual line. Keep UTF-8 characters intact, even in long filenames.
+static String nextLine(String &text, int cols) {
+    unsigned stop = uiOffset(text, cols);
+    int newline = text.indexOf('\n');
+    if (newline >= 0 && (unsigned)newline <= stop) stop = newline;
+    else if (stop < text.length() && text[stop] != ' ') {
+        int space = text.lastIndexOf(' ', stop);
+        if (space > 0) stop = space;
+    }
+    String line = text.substring(0, stop);
+    if (stop < text.length() && text[stop] == '\n') ++stop;
+    while (stop < text.length() && text[stop] == ' ') ++stop;
+    text.remove(0, stop);
+    return line;
+}
+
+// Cursor movement depends on the active font. Place each line explicitly
+// and reserve the controls before laying out any text.
+static void cardText(String text, int &y, int scale, int lines, uint16_t color) {
+    const int cols = (tftWidth - 24) / (LW * scale);
+    const int step = LH * scale + 2;
+    if (cols < 4) return;
+    tft->setTextSize(scale);
+    tft->setTextColor(color, BGCOLOR);
+    while (text.length() && lines-- && y + step <= tftHeight - 16 - _fm * 9) {
+        String line = nextLine(text, cols);
+        if (text.length() && (!lines || y + 2 * step > tftHeight - 16 - _fm * 9))
+            line = line.substring(0, uiOffset(line, cols - 3)) + "...";
+        tft->drawString(line, 12, y);
+        y += step;
+    }
+    y += 4;
+}
+
+static void displayCurrentVersion(
+    const char *name, const char *author, const char *version, const char *date,
+    int versionIndex, int count, const String &description
 ) {
-    // tft->fillScreen(BGCOLOR);
     tft->fillRect(0, tftHeight - 5, tftWidth, 5, BGCOLOR);
     tft->drawRoundRect(5, 5, tftWidth - 10, tftHeight - 10, 5, FGCOLOR);
     tft->fillRoundRect(6, 6, tftWidth - 12, tftHeight - 12, 5, BGCOLOR);
-
-    setTftDisplay(10, 10, ~BGCOLOR, _fm, BGCOLOR);
-    String name2 = String(name);
-    tftprintln(name2, 10, 2);
-    // Tall panels have room to put the author on its own line.
-    if (panelHeight() > 200) setTftDisplay(10, 50, ALCOLOR, _fm);
-    tft->print(ML_TEXT("by: ", "Автор "));
-    tft->setTextColor(~BGCOLOR);
-    tft->println(author.substring(0, uiOffset(author, 14)));
-
-    tft->setTextColor(ALCOLOR);
-    tft->setCursor(10, tft->getCursorY());
-    tft->print("v: ");
-    tft->setTextColor(~BGCOLOR);
-    tft->println(version.substring(0, uiOffset(version, 15)));
-
-    tft->setTextColor(ALCOLOR);
-    tft->setCursor(10, tft->getCursorY());
-    tft->print(ML_TEXT("from: ", "Дата "));
-    tft->setTextColor(~BGCOLOR);
-    tft->println(String(published_at));
-
-    if (versions.size() > 1) {
+    int y = 12;
+    cardText(name, y, _fm, 2, ~BGCOLOR);
+    if (author && *author) cardText(String(ML_TEXT("By ", "Автор ")) + author, y, 1, 1, ALCOLOR);
+    cardText(String(collectionActive() ? ML_TEXT("File ", "Файл ") : ML_TEXT("Version ", "Версия ")) + version,
+             y, 1, 3, ALCOLOR);
+    if (date && *date && strcmp(date, "-"))
+        cardText(String(ML_TEXT("Date ", "Дата ")) + date, y, 1, 1, ALCOLOR);
+    if (description.length()) {
+        tft->drawFastHLine(12, y, tftWidth - 24, FGCOLOR);
+        y += 9;
+        const int rows = (tftHeight - 16 - _fm * 9 - y) / (LH * _fm + 2);
+        int size = uiLength(description) <= rows * ((tftWidth - 24) / (LW * _fm) - 2) ? _fm : 1;
+        cardText(description, y, size, 40, ~BGCOLOR);
+    }
+    if (count > 1) {
+        tft->setTextSize(_fm);
         tft->setTextColor(ALCOLOR);
         drawCharAt(10, tftHeight - (10 + _fm * 9), '<', FGCOLOR, BGCOLOR);
         drawCharAt(tftWidth - (10 + _fm * 6), tftHeight - (10 + _fm * 9), '>', FGCOLOR, BGCOLOR);
@@ -424,8 +446,7 @@ void displayCurrentVersion(
         tftWidth / 2 - 3 * _fm * 11, tftHeight - (12 + _fm * 9), _fm * 6 * 11, _fm * 8 + 3, 3, ALCOLOR
     );
 
-    int div = versions.size();
-    if (div == 0) div = 1;
+    int div = count;
 
     TouchFooter(ALCOLOR);
 
@@ -471,45 +492,8 @@ void displayRedStripe(const String &text, uint16_t fgcolor, uint16_t bgcolor, bo
     if (maxLineChars < 1) maxLineChars = 1;
 
     std::vector<String> lines;
-    String line;
-    String word;
-    auto appendWord = [&]() {
-        if (word.isEmpty()) return;
-
-        while (static_cast<int>(uiLength(word)) > maxLineChars) {
-            if (!line.isEmpty()) {
-                lines.push_back(line);
-                line = "";
-            }
-            lines.push_back(word.substring(0, uiOffset(word, maxLineChars)));
-            word = word.substring(uiOffset(word, maxLineChars));
-        }
-
-        int extraSpace = line.isEmpty() ? 0 : 1;
-        if (!line.isEmpty() &&
-            static_cast<int>(uiLength(line) + extraSpace + uiLength(word)) > maxLineChars) {
-            lines.push_back(line);
-            line = "";
-        }
-        if (!line.isEmpty()) line += " ";
-        line += word;
-        word = "";
-    };
-
-    for (size_t i = 0; i < text.length(); ++i) {
-        char c = text[i];
-        if (c == '\n') {
-            appendWord();
-            lines.push_back(line);
-            line = "";
-        } else if (c == ' ') {
-            appendWord();
-        } else {
-            word += c;
-        }
-    }
-    appendWord();
-    if (!line.isEmpty() || lines.empty()) lines.push_back(line);
+    String rest = text;
+    do { lines.push_back(nextLine(rest, maxLineChars)); } while (rest.length());
 
     int lineHeight = size * LH;
     int rectH = static_cast<int>(lines.size()) * lineHeight + 2 * paddingY;
@@ -1358,7 +1342,7 @@ void drawMainMenu(std::vector<MenuOptions> &opt, int index, bool forceFullRedraw
     tft->drawCentreString(opt[index].text, tftWidth / 2, tftHeight - (6 + LH * _fp), 1);
     if (fullRedraw) {
         tft->setTextSize(1);
-        tft->drawString(webUiRunning ? "ML v3 WEB" : (tftWidth < 300 ? "ML v3" : "Material Launcher v3"), 12 + RES, 12);
+        tft->drawString(webUiRunning ? "ML v6 WEB" : (tftWidth < 300 ? "ML v6" : "Material Launcher v6"), 12 + RES, 12);
         tft->setTextSize(maxIconTextSize);
         drawDeviceBorder();
         TouchFooter();
@@ -1380,8 +1364,11 @@ bool drawStatusIcons(bool reset) {
     static bool wifi = false;
     bool changed = false;
     const int value = getBattery();
-    if (reset || bat != value) {
-        drawBatteryStatus(value < 0 ? 255 : (uint8_t)value, false);
+    static bool wasCharging = false;
+    const bool charging = isCharging();
+    if (reset || bat != value || wasCharging != charging) {
+        drawBatteryStatus(value < 0 ? 255 : (uint8_t)value, charging);
+        wasCharging = charging;
         bat = value;
         changed = true;
     }
@@ -1554,6 +1541,13 @@ void drawBatteryStatus(uint8_t bat, bool charging) {
     if (valid && bat) {
         int width = (24 * bat + 99) / 100;
         tft->fillRoundRect(x + 2, batteryY - 5, width, 10, width < 4 ? 0 : 2, color);
+    }
+    if (valid && charging) {
+        // A dark inset keeps the bolt legible over the fill and light themes.
+        const int cx = x + 14, cy = batteryY;
+        tft->fillRoundRect(cx - 6, cy - 6, 13, 12, 2, 0x10A3);
+        tft->fillTriangle(cx + 2, cy - 5, cx - 4, cy, cx, cy, 0xFFE0);
+        tft->fillTriangle(cx - 2, cy + 4, cx + 4, cy - 1, cx, cy - 1, 0xFFE0);
     }
     tft->setTextSize(_fp);
     tft->setTextColor(low ? color : FGCOLOR, bg);
@@ -1761,8 +1755,9 @@ void loopVersions(const String &_fid) {
     const char *name = item["name"];
     const char *author = item["author"];
     const char *fid = item["fid"];
-    const bool star = item["star"].as<bool>();
+    String folder, description;
     JsonArray versions = item["versions"];
+    if (!versions.size() || !fid || !name) return;
     bool redraw = true;
 
     LongPressTmp = launcherMillis();
@@ -1774,10 +1769,11 @@ void loopVersions(const String &_fid) {
         const char *version = Version["version"];
         const char *published_at = Version["published_at"];
         const char *file = Version["file"];
+        if (!version || !file) break;
         if (redraw) {
-            displayCurrentVersion(
-                String(name), String(author), String(version), String(published_at), versionIndex, versions
-            );
+            if (collectionActive()) loadCatalogDescription(file, folder, description);
+            else description = Version["description"] | (item["description"] | "");
+            displayCurrentVersion(name, author, version, published_at, versionIndex, versions.size(), description);
             redraw = false;
             tft->display(false);
             resetGlobals();
@@ -1851,6 +1847,7 @@ void loopVersions(const String &_fid) {
             // Definição da matriz "Options"
             options = {
                 {ML_TEXT("OTA Install", "Установка OTA"), [=]() {
+                     if (collectionActive()) { collectionAction(file, 0); return; }
                      installFirmwareFromManifest(
                          String(fid), String(version), String(name) + " - " + String(version)
                      );
@@ -1858,6 +1855,7 @@ void loopVersions(const String &_fid) {
             };
             if (sdcardMounted) {
                 options.push_back({ML_TEXT("Download->SD", "Скачать на SD"), [=]() {
+                                       if (collectionActive()) { collectionAction(file, 1); return; }
                                        downloadFirmware(
                                            String(fid),
                                            String(file),
@@ -1866,7 +1864,8 @@ void loopVersions(const String &_fid) {
                                            String(version)
                                        );
                                    }});
-                options.push_back({ML_TEXT("Add to Favorite", "В избранное"), [=] {
+                if (!customApiActive()) options.push_back({ML_TEXT("Add to Favorite", "В избранное"), [=] {
+                                       if (collectionActive()) { collectionAction(file, 2); return; }
                                        JsonObject fav = favorite.add<JsonObject>();
                                        fav["name"] =
                                            String(name) + " - " + String(author) + " (" + ota_tag + ")";
@@ -1908,7 +1907,10 @@ RESTART:
     if (isUpdate && index > 0) {
         checkForUpdates();
     } else if (_page != current_page || refined) {
-        GetJsonFromLauncherHub(current_page, order_by, star, query);
+        if (refined) current_page = 1;
+        if (!GetJsonFromLauncherHub(current_page, order_by, star, query)) { doc.clear(); return; }
+        _page = current_page;
+        refined = false;
         index = 1;
     }
     options = {};
@@ -1942,6 +1944,7 @@ RESTART:
         // Volta uma página
         options.push_back({ML_TEXT("[Previous Page]", "[Назад]"), [=]() { current_page -= 1; }, ALCOLOR});
     }
+    items = doc["items"].size();
     for (int i = 0; i < items; i++) {
         bool stared = doc["items"][i]["star"].as<bool>();
         String txt =
@@ -1994,6 +1997,7 @@ RESTART:
              }},
             {ML_TEXT("Back to list", "К списку"), [&]() { yield(); }}
         };
+        if (collectionActive()) opt.erase(opt.begin(), opt.begin() + 4);
         resetGlobals();
         loopOptions(opt);
     }

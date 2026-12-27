@@ -17,6 +17,10 @@ bool connectWifi();
 bool ensureWifiConnected(const String &ssid = "", int encryptation = 0, bool isAP = false);
 
 void ota_function();
+bool collectionActive();
+void loadCatalogDescription(String file, String &folder, String &description);
+bool customApiActive();
+void collectionAction(const String &file, int action);
 bool downloadFileFromUrlPrompt(String destFolder = "/");
 
 void downloadFirmware(

@@ -1002,11 +1002,13 @@ bool launcherPartitionSetOtaBoot(const LauncherPartitionTable &table, uint8_t ap
     uint32_t nextSeq = static_cast<uint32_t>(otaIndex) + 1;
     if (active != -1) {
         uint32_t seq = entries[active].ota_seq;
-        uint32_t generation = 0;
-        while (seq > ((static_cast<uint32_t>(otaIndex) + 1) % otaAppCount) + generation * otaAppCount) {
-            generation++;
+        // The new sequence must be strictly newer, including when a
+        // temporary update slot changes the number of OTA partitions.
+        if (seq >= nextSeq) {
+            uint32_t delta = otaAppCount - (seq - nextSeq) % otaAppCount;
+            if (seq >= UINT32_MAX - delta) return false;
+            nextSeq = seq + delta;
         }
-        nextSeq = ((static_cast<uint32_t>(otaIndex) + 1) % otaAppCount) + generation * otaAppCount;
         next = (~active) & 1;
     }
 

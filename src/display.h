@@ -71,10 +71,6 @@ void setTftDisplay(
     uint16_t bg = tft->getTextBgColor()
 );
 
-void displayCurrentVersion(
-    const String &name, const String &author, const String &version, const String &published_at,
-    int versionIndex, JsonArray versions
-);
 uint16_t getComplementaryColor(uint16_t color);
 // keepAwake: a stripe is normally put up to be read, so it restarts the screen-off
 // timer. Pass false where a stripe is repainted on a timer by something that wants

@@ -160,6 +160,17 @@ void _setBrightness(uint8_t brightval) { hal_bright_set(TFT_BL, brightval); }
 void InputHandler(void) {
     static long d_tmp = launcherMillis();
 #if defined(TOUCH_CTRL_XPT2046) || defined(TOUCH_CTRL_GT911) || defined(TOUCH_CTRL_CST8XX)
+#if defined(ML_E32R28T_BATTERY)
+    // A held finger must never count as two selections. Keep explicit
+    // long-press sampling for the keyboard and SD context actions.
+    static bool held = false;
+    LTouchPoint t;
+    if (!hal_touch_read(touchCfg(), t)) { held = false; return; }
+    if (!LongPress && (held || launcherMillis() - d_tmp < 100)) return;
+    held = true;
+    d_tmp = launcherMillis();
+    hal_touch_apply(t);
+#else
     if (launcherMillis() - d_tmp > 250 || LongPress) {
         LTouchPoint t;
         if (hal_touch_read(touchCfg(), t)) {
@@ -167,6 +178,7 @@ void InputHandler(void) {
             if (!hal_touch_apply(t)) return;
         }
     }
+#endif
 #else
     bool touched = touch.touched();                    // read every cycle to skip bad readings
     if (launcherMillis() - d_tmp > 250 || LongPress) { // I know R3CK.. I Should NOT nest if statements..

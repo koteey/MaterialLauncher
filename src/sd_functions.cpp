@@ -7,6 +7,7 @@
 #include "esp_log.h"
 #include "idf/idf_update.h"
 #include "idf/launcher_platform.h"
+#include "material_trace.h"
 #include "install_shared.h"
 #include "littlefs_patch.h"
 #include "mykeyboard.h"
@@ -25,6 +26,7 @@
 #include <esp_app_format.h>
 #include <esp_image_format.h>
 #include <esp_partition.h>
+#include <esp_ota_ops.h>
 #include <functional>
 #include <globals.h>
 #include <memory>
@@ -674,7 +676,7 @@ void loopFavorites() {
     size_t page = 0, pages = 1, total = 0, base = 0;
     File cursor;
     std::vector<String> cache;
-    int index = 0;
+    int index = -1;
     bool reload = true, full = true;
     auto scan = [&]() {
         bool ok = getFavoriteBinaryPage(base, 96, [&](const String &p) {
@@ -704,7 +706,7 @@ void loopFavorites() {
         if (std::min(start + rows, total) > base + cache.size()) { reload = true; continue; }
         const int count = std::min(size_t(rows), total - start);
         const int first = start - base;
-        if (index >= count) index = 0;
+        if (index >= count) index = -1;
         if (full) {
             tft->fillScreen(bg);
             tft->fillRoundRect(6, 3, width - 94, 28, 8, BGCOLOR);
@@ -729,7 +731,11 @@ void loopFavorites() {
             String name = path.substring(path.lastIndexOf('/') + 1, path.length() - 4);
             const int cy = y + rowH / 2;
             tft->fillRoundRect(6, y, width - 12, rowH - 2, 7, BGCOLOR);
-            if (i == index) tft->drawRoundRect(6, y, width - 12, rowH - 2, 7, ALCOLOR);
+            if (i == index) {
+                tft->drawRoundRect(6, y, width - 12, rowH - 2, 7, ALCOLOR);
+                tft->drawRoundRect(7, y + 1, width - 14, rowH - 4, 6, ALCOLOR);
+                tft->fillRoundRect(9, y + 6, 3, rowH - 14, 1, ALCOLOR);
+            }
             tft->setTextColor(FGCOLOR, BGCOLOR);
             tft->setTextSize(1);
             if (!firmwareDrawIcon(firmwareMetadataKey(path), 24, cy, 18, FGCOLOR, BGCOLOR))
@@ -782,13 +788,14 @@ void loopFavorites() {
                     int hit = x * 5 / width;
                     if (hit != 2 && hit < 5) action = hit;
                 } else if (y >= 34 && (y - 34) / rowH < count) {
-                    index = (y - 34) / rowH;
-                    action = 6;
+                    int tapped = (y - 34) / rowH;
+                    action = tapped == index ? 6 : 7;
+                    index = tapped;
                 }
             } else if (check(EscPress) || check(webEscPress)) action = 0;
             else if (check(PrevPress)) action = 1;
             else if (check(NextPress)) action = 3;
-            else if (check(SelPress)) action = count ? 6 : 4;
+            else if (check(SelPress)) { if (index < 0 && count) { index = 0; action = 7; } else action = count ? 6 : 4; }
             if ((action == 1 && !page) || (action == 3 && page + 1 >= pages)) action = -1;
             if (launcherMillis() - lastStatus >= 3000) {
                 lastStatus = launcherMillis();
@@ -807,15 +814,17 @@ void loopFavorites() {
             vTaskDelay(pdMS_TO_TICKS(15));
         }
         if (action <= 0) break;
+        if (action == 7) continue;
         if (action == 1 || action == 3) {
             if (action == 1) --page; else ++page;
-            index = 0;
+            index = -1;
             continue;
         }
         full = true;
         if (action == 4) reload = pickFavorite(filter);
-        if (action == 5 && firmwareChooseCategoryFilter(filter)) { page = index = 0; reload = true; }
+        if (action == 5 && firmwareChooseCategoryFilter(filter)) { page = 0; index = -1; reload = true; }
         if (action == 6 && count) reload = favoriteActions(cache[first + index]);
+        index = -1;
         if (reload) cursor.close();
     }
     returnToMenu = false;
@@ -1220,7 +1229,7 @@ RESTART:
         if (!LongPressDetected) {
             PreFolder = Folder;
             Folder = fileToUse;
-            launcherConsolePrintf(
+            ML_TRACE(
                 "Going : Folder    = %s\nPreFolder = %s\n", Folder.c_str(), PreFolder.c_str()
             );
             goto RESTART;
@@ -1255,7 +1264,7 @@ RESTART:
             if (PreFolder != "/") PreFolder = PreFolder.substring(0, PreFolder.lastIndexOf('/'));
             if (PreFolder == "") PreFolder = "/";
             if (_Folder == PreFolder) returnToMenu = true;
-            launcherConsolePrintf(
+            ML_TRACE(
                 "Backing: Folder    = %s\nPreFolder = %s\n", Folder.c_str(), PreFolder.c_str()
             );
         }
@@ -1338,14 +1347,14 @@ static bool flashRawFromSd(
     File &file, uint32_t sourceOffset, size_t imageSize, const LauncherPartitionEntry &target, bool appImage
 ) {
     if (!file.seek(sourceOffset)) {
-        launcherConsolePrintf(
+        ML_TRACE(
             "flashRawFromSd: initial seek to 0x%08X failed, retrying\n", (unsigned)sourceOffset
         );
         return false;
     }
     progressHandler(0, imageSize);
     if (!launcherRawUpdateBegin(target.offset, target.size, imageSize, appImage)) {
-        launcherConsolePrintf(
+        ML_TRACE(
             "flashRawFromSd: launcherRawUpdateBegin failed target=0x%08X/0x%08X image=0x%08X (%s)\n",
             (unsigned)target.offset,
             (unsigned)target.size,
@@ -1369,7 +1378,7 @@ static bool flashRawFromSd(
         if (bytesRead <= 0) {
             launcherDelayMs(20);
             if (!file.seek(sourceOffset + written)) {
-                launcherConsolePrintf(
+                ML_TRACE(
                     "SD read failed at offset 0x%08X (re-seek failed)\n", (unsigned)(sourceOffset + written)
                 );
                 launcherRawUpdateEnd();
@@ -1378,12 +1387,12 @@ static bool flashRawFromSd(
             bytesRead = file.readBytes(reinterpret_cast<char *>(buf.get()), toRead);
         }
         if (bytesRead <= 0) {
-            launcherConsolePrintf("SD read failed at offset 0x%08X\n", (unsigned)(sourceOffset + written));
+            ML_TRACE("SD read failed at offset 0x%08X\n", (unsigned)(sourceOffset + written));
             launcherRawUpdateEnd();
             return false;
         }
         if (launcherRawUpdateWrite(buf.get(), bytesRead) != static_cast<size_t>(bytesRead)) {
-            launcherConsolePrintf(
+            ML_TRACE(
                 "Flash write failed at partition offset 0x%08X (%s)\n",
                 (unsigned)written,
                 launcherUpdateLastErrorName()
@@ -1396,7 +1405,7 @@ static bool flashRawFromSd(
         launcherDelayMs(1);
     }
     if (!launcherRawUpdateEnd()) {
-        launcherConsolePrintf(
+        ML_TRACE(
             "flashRawFromSd: launcherRawUpdateEnd failed (%s)\n", launcherUpdateLastErrorName()
         );
         return false;
@@ -1405,7 +1414,7 @@ static bool flashRawFromSd(
     if (!appImage) {
         String patchError;
         if (!launcherPatchReducedLittlefsSuperblocks(target, &patchError)) {
-            launcherConsolePrintf(
+            ML_TRACE(
                 "LittleFS patch failed after SD copy label=%s offset=0x%08X size=0x%08X: %s\n",
                 target.label,
                 target.offset,
@@ -1494,11 +1503,45 @@ static bool measureSdEspImage(File &file, uint32_t imageOffset, uint32_t &imageS
     return true;
 }
 
+// The new app boots from a fresh OTA slot. Its normal partitionCrawler()
+// migrates the verified image into test only after a successful boot.
+void stageLauncherUpdate(const String &path) {
+    File file = SDM.open(path);
+    LauncherPartitionTable table;
+    LauncherPartitionEntry slot;
+    const auto *running = esp_ota_get_running_partition();
+    if (!file || !running || running->subtype != ESP_PARTITION_SUBTYPE_APP_TEST ||
+        running->address != 0x10000 || file.size() <= 0x10000 ||
+        file.size() - 0x10000 > running->size || !launcherPartitionReadCurrent(table)) {
+        displayError(ML_TEXT("Incompatible launcher", "Несовместимая разметка"));
+        return;
+    }
+    const size_t size = file.size() - 0x10000;
+    if (launcherPartitionFindByLabel(table, "ml_stage") ||
+        !launcherPartitionCreateOtaApp(table, size, "ml_stage", &slot) ||
+        !launcherPartitionValidate(table) ||
+        slot.subtype != ESP_PARTITION_SUBTYPE_APP_OTA_0 + launcherPartitionCountOtaApps(table) - 1) {
+        displayError(ML_TEXT("No free OTA slot", "Нет места для обновления"));
+        return;
+    }
+    prog_handler = 0;
+    displayRedStripe(ML_TEXT("Keep power connected", "Не отключай питание"));
+    if (!flashRawFromSd(file, 0x10000, size, slot, true) ||
+        !launcherPartitionWriteGeneratedTable(table) ||
+        !launcherPartitionSetOtaBoot(table, slot.subtype)) {
+        displayError(ML_TEXT("OTA staging failed", "Ошибка подготовки OTA"));
+        return;
+    }
+    file.close();
+    SDM.remove(path);
+    releaseHeapObjectsAndReboot();
+}
+
 static uint32_t effectiveSdAppSize(File &file, uint32_t appOffset, uint32_t fallbackSize) {
     uint32_t measuredSize = 0;
     if (measureSdEspImage(file, appOffset, measuredSize)) {
         if (fallbackSize == 0 || measuredSize < fallbackSize) {
-            launcherConsolePrintf(
+            ML_TRACE(
                 "Measured SD app image at 0x%06X: 0x%06X (%u bytes), fallback was 0x%06X\n",
                 appOffset,
                 measuredSize,
@@ -1545,7 +1588,7 @@ static bool installFromSdDynamic(
                   error
               )
             : !launcherSelectUpdateLayout(table, appSize, updateLabel, dataPartitions, appEntry, error)) {
-        launcherConsolePrintf("SD install layout failed: %s\n", error.c_str());
+        ML_TRACE("SD install layout failed: %s\n", error.c_str());
         displayError(error.length() ? error : ML_TEXT("No install space", "Не хватает места"));
         return false;
     }
@@ -1700,7 +1743,7 @@ static bool readSdInstallImage(
                 if (!declared_app_size || app_offset >= file.size()) return false;
                 if (declared_app_size > file.size() - app_offset) {
                     app_size = file.size() - app_offset;
-                    launcherConsolePrintf(
+                    ML_TRACE(
                         "Using SD app tail size at 0x%06X: 0x%06X (%u bytes), declared partition was "
                         "0x%06X\n",
                         app_offset,
@@ -1746,11 +1789,11 @@ static bool readSdInstallImage(
                                     );
                 if (file.size() < dp.sourceOffset) {
                     dp.copySize = 0;
-                    launcherConsolePrintf(
+                    ML_TRACE(
                         "Found SPIFFS table entry without payload: create 0x%06X, copy 0\n", dp.partitionSize
                     );
                 } else if (partitionEmpty) {
-                    launcherConsolePrintf(
+                    ML_TRACE(
                         "Found empty %s partition at 0x%06X: create 0x%06X, copy 0\n",
                         dp.label.c_str(),
                         dp.sourceOffset,
@@ -1773,7 +1816,7 @@ static bool readSdInstallImage(
                 dp.partitionSize = payload.partitionSize;
                 dp.copySize = payload.copySize;
                 dataPartitions.push_back(dp);
-                launcherConsolePrintf(
+                ML_TRACE(
                     "Found FAT %s at 0x%06X: create 0x%06X, copy 0x%06X of declared 0x%06X\n",
                     dp.label.c_str(),
                     dp.sourceOffset,
@@ -1886,7 +1929,7 @@ bool performDATAUpdate(Stream &updateSource, size_t updateSize, const char *labe
 
     String patchError;
     if (!launcherPatchReducedLittlefsSuperblocks(partition->address, partition->size, &patchError)) {
-        launcherConsolePrintf(
+        ML_TRACE(
             "LittleFS patch failed after DATA restore label=%s offset=0x%08X size=0x%08X: %s\n",
             label,
             partition->address,

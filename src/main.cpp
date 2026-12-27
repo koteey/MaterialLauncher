@@ -2,7 +2,6 @@
 #include <globals.h>
 
 #include "display.h"
-#include "firmware_metadata.h"
 #include "esp_ota_ops.h"
 #include "idf/idf_wifi.h"
 #include "idf/launcher_platform.h"
@@ -512,15 +511,13 @@ void loop() {
     uint8_t launcherTitleTaps = 0;
     uint32_t launcherTitleTapStarted = 0;
     bool easterEggScreen = false;
+    bool tileArmed = false;
     bool first_loop = true;
     getBrightness();
     launcherConsolePrintln("Type 'help' for Serial commands.");
     if (!sdcardMounted) index = 1; // if SD card is not present, paint SD square grey and auto select OTA
 
     const bool tiny = (panelHeight() < 135) || (panelWidth() < 135);
-    static String installedFilter;
-    if (!sdcardMounted) installedFilter = "";
-    firmwareNormalizeCategoryFilter(installedFilter);
     std::vector<MenuOptions> menuItems = {
 #if !defined(DISABLE_SDCARD_ICON)
         {"SD",
@@ -581,7 +578,6 @@ void loop() {
     if (first_loop) RAM_LOG("first-mainMenu-built");
 
     for (const LauncherAppMetadata &app : launcherListInstalledApps()) {
-        if (!installedFilter.isEmpty() && !firmwareCategoryMatches(app.metadataKey, installedFilter)) continue;
         String appLabel = app.label;
         String appName = app.name.isEmpty() ? app.label : app.name;
         String appIcon = appName.substring(0, uiOffset(appName, 5));
@@ -795,17 +791,6 @@ void loop() {
                 first_loop = 1;
             }
             drawMainMenu(menuItems, index, first_loop);
-            if (first_loop && sdcardMounted && tftWidth >= 240) {
-                String label = installedFilter.isEmpty() ? ML_TEXT("All", "Все")
-                    : installedFilter == "0" ? String(ML_TEXT("None", "Без кат.")) : firmwareCategoryName(installedFilter);
-                int x = tftWidth - 157;
-                tft->fillRoundRect(x, 5, 65, 20, 6, BGCOLOR);
-                tft->setTextColor(FGCOLOR, BGCOLOR);
-                tft->setTextSize(1);
-                tft->drawString(label.substring(0, uiOffset(label, 8)), x + 5, 11);
-                tft->fillTriangle(x+54, 13, x+60, 13, x+57, 17, FGCOLOR);
-                tft->display(false);
-            }
             redraw = false;
             LongPress = false;
             returnToMenu = false;
@@ -835,11 +820,6 @@ void loop() {
 #endif
         if (touchPoint.pressed) {
             if (touchPoint.y < (LH * _fp + 20)) {
-                if (sdcardMounted && tftWidth >= 240 && touchPoint.x >= tftWidth - 159 && touchPoint.x < tftWidth - 88) {
-                    resetGlobals();
-                    firmwareChooseCategoryFilter(installedFilter);
-                    return;
-                }
                 const uint32_t now = launcherMillis();
                 if (launcherTitleTapStarted == 0 || now - launcherTitleTapStarted > 3000) {
                     launcherTitleTaps = 0;
@@ -863,12 +843,14 @@ void loop() {
             for (auto item : menuItems) {
                 if (item.contain(touchPoint.x, touchPoint.y)) {
                     resetGlobals();
-                    if (i == index || item.name == "FAV") {
+                    if (i == index && ((item.name != "FAV" && item.iconKey.isEmpty()) || tileArmed)) {
+                        tileArmed = false;
                         item.action();
                         tft->drawPixel(0, 0, 0);
                         tft->fillScreen(BGCOLOR);
                         first_loop = true;
                     } else {
+                        tileArmed = item.name == "FAV" || !item.iconKey.isEmpty();
                         index = i;
                         // Just a selection move: only the old/new icon need repainting.
                         drawMainMenu(menuItems, index, false);

@@ -4,6 +4,7 @@
 #include "esp_mac.h"
 #include "idf/idf_wifi.h"
 #include "idf/launcher_platform.h"
+#include "material_trace.h"
 #include "mykeyboard.h"
 #include "nvs.h"
 #include "nvs_helpers.h"
@@ -1458,7 +1459,7 @@ void chargeMode() {
         if (launcherMillis() - tmp > 5000) {
             int battery = getBattery();
             displayRedStripe(
-                (battery < 0 ? String("?") : String(battery)) + (isCharging() ? " % CHG" : " %"),
+                (battery < 0 ? String("?") : String(battery)) + (isCharging() ? ML_TEXT(" % Charging", " % Зарядка") : " %"),
                 getComplementaryColor(BGCOLOR),
                 ALCOLOR,
                 false
@@ -1690,7 +1691,7 @@ bool getWifiFromNVS(bool mergeExisting) {
 
         String ssid = lnvs::getString(handle.raw(), key.c_str());
         if (ssid.isEmpty()) {
-            launcherConsolePrintf("Error retrieving %s\n", key.c_str());
+            ML_TRACE("Error retrieving %s\n", key.c_str());
             continue;
         }
 
@@ -1710,7 +1711,7 @@ bool getWifiFromNVS(bool mergeExisting) {
                 // again instead of re-encrypting the ciphertext.
                 String existing;
                 if (getWifiCredential(ssid, existing) && !existing.isEmpty()) {
-                    launcherConsolePrintf("SSID: %s (password kept from config.conf)\n", ssid.c_str());
+                    ML_TRACE("SSID: %s (password kept from config.conf)\n", ssid.c_str());
                     continue;
                 }
                 pwdValue = "";
@@ -1718,7 +1719,7 @@ bool getWifiFromNVS(bool mergeExisting) {
         }
 
         setWifiCredential(ssid, pwdValue, false);
-        launcherConsolePrintf("SSID: %s\n", ssid.c_str());
+        ML_TRACE("SSID: %s\n", ssid.c_str());
     }
     dedupeWifiList(wifiList);
     return true;
@@ -1755,7 +1756,7 @@ void getConfigs() {
     file.close();
 
     if (error) {
-        launcherConsolePrintf("getConfigs: parse error (%s), resetting to defaults", error.c_str());
+        ML_TRACE("getConfigs: parse error (%s), resetting to defaults", error.c_str());
         favorite = JsonArray();
         settings.clear();
         defaultValues();
@@ -1842,7 +1843,7 @@ void saveConfigs() {
         log_i("saveConfigs: config.conf written successfully");
     } else {
         sdcardMounted = false;
-        launcherConsolePrintf("saveConfigs: write failed (written=%u)", written);
+        ML_TRACE("saveConfigs: write failed (written=%u)", written);
     }
 
     saveIntoNVS();
@@ -1911,7 +1912,7 @@ bool loadTouchCalibration() {
     uint16_t parameters[5] = {x0, x1, y0, y1, rot};
     extern CYD28_TouchR touch;
     touch.setTouch(parameters);
-    launcherConsolePrintf(
+    ML_TRACE(
         "loadTouchCalibration: Loaded calibration - x0:%u x1:%u y0:%u y1:%u rot:%u\n", x0, x1, y0, y1, rot
     );
     return true;
@@ -1920,7 +1921,7 @@ bool loadTouchCalibration() {
 // Save touch calibration to NVS namespace "touch_cal"
 bool saveTouchCalibration(uint16_t x0, uint16_t x1, uint16_t y0, uint16_t y1, uint8_t rot) {
     if (!validTouchCalibration(x0, x1, y0, y1)) {
-        launcherConsolePrintf(
+        ML_TRACE(
             "saveTouchCalibration: Invalid calibration - x0:%u x1:%u y0:%u y1:%u rot:%u\n",
             x0,
             x1,
@@ -1933,7 +1934,7 @@ bool saveTouchCalibration(uint16_t x0, uint16_t x1, uint16_t y0, uint16_t y1, ui
 
     lnvs::Handle nvsHandle(TOUCH_CAL_NAMESPACE, true);
     if (!nvsHandle) {
-        launcherConsolePrintf("saveTouchCalibration: Failed to open %s namespace\n", TOUCH_CAL_NAMESPACE);
+        ML_TRACE("saveTouchCalibration: Failed to open %s namespace\n", TOUCH_CAL_NAMESPACE);
         return false;
     }
     nvs_handle_t h = nvsHandle.raw();
@@ -1948,13 +1949,13 @@ bool saveTouchCalibration(uint16_t x0, uint16_t x1, uint16_t y0, uint16_t y1, ui
     if (err == ESP_OK && !nvsHandle.commit()) err = ESP_FAIL;
 
     if (err == ESP_OK) {
-        launcherConsolePrintf(
+        ML_TRACE(
             "saveTouchCalibration: Saved calibration - x0:%u x1:%u y0:%u y1:%u rot:%u\n", x0, x1, y0, y1, rot
         );
         return true;
     }
 
-    launcherConsolePrintf(
+    ML_TRACE(
         "saveTouchCalibration: Failed to save calibration data: %s\n", esp_err_to_name(err)
     );
     return false;
@@ -2072,7 +2073,7 @@ void calibrateTouch() {
     touch.setTouch(parameters);
     saveTouchCalibration(xMin, xMax, yMin, yMax, rot);
 
-    launcherConsolePrintf(
+    ML_TRACE(
         "calibrateTouch: x0:%u x1:%u y0:%u y1:%u rot:%u (rot_true:%u) swap:%u invX:%u invY:%u\n",
         xMin,
         xMax,

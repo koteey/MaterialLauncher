@@ -9,7 +9,7 @@ Use the calibrated ADC millivolt API at 11dB and multiply by two.
 The battery percentage is a voltage-based approximation, not a fuel gauge;
 loading and charging can shift the indicated level. The board does not
 expose a digital charging status or reliable battery-presence signal;
-do not infer charging from voltage jumps. A missing cell may still give a
+the lightning icon estimates charging from a sustained rise in filtered voltage. Changes in load can cause false indications. A missing cell may still give a
 plausible voltage while USB is connected. Invalid readings display "--".
 The red gauge at 15% or below is a visual low-charge warning only,
 not a substitute for cell undervoltage protection.

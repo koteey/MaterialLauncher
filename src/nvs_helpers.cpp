@@ -1,5 +1,6 @@
 #include "nvs_helpers.h"
 #include "idf/launcher_platform.h"
+#include "material_trace.h"
 #include <cstring>
 #include <memory>
 
@@ -18,7 +19,7 @@ bool Handle::open(const char *ns, bool write) {
         handle = 0;
         // A missing namespace on a read is routine (nothing has written it yet), so
         // it is not worth a line on the console; anything else is.
-        if (err != ESP_ERR_NVS_NOT_FOUND) { launcherConsolePrintf("NVS: open %s failed (%d)\n", ns, err); }
+        if (err != ESP_ERR_NVS_NOT_FOUND) { ML_TRACE("NVS: open %s failed (%d)\n", ns, err); }
     }
     return handle != 0;
 }
@@ -221,11 +222,11 @@ bool copyBlob(nvs_handle_t from, const char *fromKey, nvs_handle_t to, const cha
     size_t len = 0;
     esp_err_t err = nvs_get_blob(from, fromKey, nullptr, &len);
     if (err != ESP_OK) {
-        launcherConsolePrintf("NVS: size of %s failed (%d)\n", fromKey, err);
+        ML_TRACE("NVS: size of %s failed (%d)\n", fromKey, err);
         return false;
     }
     if (len == 0 || len > maxLen) {
-        launcherConsolePrintf("NVS: %s is %u bytes, not copied\n", fromKey, (unsigned)len);
+        ML_TRACE("NVS: %s is %u bytes, not copied\n", fromKey, (unsigned)len);
         return false;
     }
 
@@ -235,7 +236,7 @@ bool copyBlob(nvs_handle_t from, const char *fromKey, nvs_handle_t to, const cha
     err = nvs_get_blob(from, fromKey, buffer.get(), &len);
     if (err == ESP_OK) err = nvs_set_blob(to, toKey, buffer.get(), len);
     if (err != ESP_OK) {
-        launcherConsolePrintf("NVS: copy %s failed (%d)\n", fromKey, err);
+        ML_TRACE("NVS: copy %s failed (%d)\n", fromKey, err);
         return false;
     }
     return true;

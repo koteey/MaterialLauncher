@@ -10,6 +10,7 @@
 #include "idf/idf_web_server.h"
 #include "idf/idf_wifi.h"
 #include "idf/launcher_platform.h"
+#include "material_trace.h"
 #include "install_shared.h"
 #include "littlefs_patch.h"
 #include "mykeyboard.h"
@@ -265,7 +266,7 @@ bool finishWebInstallStage(WebInstallStage &stage) {
     if (!stage.appImage) {
         String patchError;
         if (!launcherPatchReducedLittlefsSuperblocks(stage.entry, &patchError)) {
-            launcherConsolePrintf(
+            ML_TRACE(
                 "WebUI patch failed label=%s offset=0x%08X size=0x%08X: %s\n",
                 stage.entry.label,
                 stage.entry.offset,
@@ -785,7 +786,7 @@ bool checkUserWebAuth(httpd_req_t *req, bool onFailureReturnLoginPage = false) {
 void createDirRecursive(String path) {
     String currentPath = "";
     int startIndex = 0;
-    launcherConsolePrintf("Verifying folder: %s\n", path.c_str());
+    ML_TRACE("Verifying folder: %s\n", path.c_str());
 
     while (startIndex < path.length()) {
         int endIndex = path.indexOf("/", startIndex);
@@ -794,7 +795,7 @@ void createDirRecursive(String path) {
         currentPath += path.substring(startIndex, endIndex);
         if (currentPath.length() > 0 && !SDM.exists(currentPath)) {
             SDM.mkdir(currentPath);
-            launcherConsolePrintf("Creating folder: %s\n", currentPath.c_str());
+            ML_TRACE("Creating folder: %s\n", currentPath.c_str());
         }
 
         if (endIndex < path.length()) currentPath += "/";
@@ -859,7 +860,7 @@ bool beginUploadTarget(File &file, const String &filename, const String &folder,
     }
 
     if (!update) {
-        launcherConsolePrintf("File: %s/%s\n", destFolder.c_str(), effectiveFilename.c_str());
+        ML_TRACE("File: %s/%s\n", destFolder.c_str(), effectiveFilename.c_str());
         String fullPath = destFolder + "/" + effectiveFilename;
         String dirPath = fullPath.substring(0, fullPath.lastIndexOf("/"));
         if (dirPath.length() > 0) createDirRecursive(dirPath);
@@ -893,7 +894,7 @@ bool finishUploadTarget(File &file, const String &path, size_t expected) {
     const size_t actual = stored.size();
     stored.close();
     if (actual != expected) {
-        launcherConsolePrintf(
+        ML_TRACE(
             "Upload size mismatch on %s: %u != %u\n", path.c_str(), (unsigned)actual, (unsigned)expected
         );
         return false;
@@ -1107,7 +1108,7 @@ bool streamMultipartUpload(httpd_req_t *req) {
     if (remaining > 0) drainRequestBody(req, remaining, buff, capacity);
 
     if (!error.isEmpty()) {
-        launcherConsolePrintf("Upload failed: %s\n", error.c_str());
+        ML_TRACE("Upload failed: %s\n", error.c_str());
         sendText(req, 500, "text/plain", error);
         return false;
     }
@@ -2301,7 +2302,7 @@ void registerHandler(const char *uri, httpd_method_t method, esp_err_t (*handler
     route.user_ctx = nullptr;
     esp_err_t err = httpd_register_uri_handler(server, &route);
     if (err != ESP_OK) {
-        launcherConsolePrintf(
+        ML_TRACE(
             "ERR: Failed to register %s (method %d): %s", uri, method, esp_err_to_name(err)
         );
     }
@@ -2399,9 +2400,9 @@ void startWebUiLoopCommon(bool mode_ap) {
     String txt = mode_ap ? launcherWifiApIp().c_str() : launcherWifiLocalIp().c_str();
 
     launcherConsolePrintln("Access: http://launcher.local");
-    launcherConsolePrintf("IP %s\n", txt.c_str());
-    launcherConsolePrintf("Usr: %s\n", wui_usr.c_str());
-    launcherConsolePrintf("Pwd: %s\n", wui_pwd.c_str());
+    ML_TRACE("IP %s\n", txt.c_str());
+    ML_TRACE("Usr: %s\n", wui_usr.c_str());
+    ML_TRACE("Pwd: %s\n", wui_pwd.c_str());
 
     webUiRunning = true;
     webUiStopRequested = false;

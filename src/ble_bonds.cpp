@@ -1,5 +1,6 @@
 #include "ble_bonds.h"
 #include "idf/launcher_platform.h"
+#include "material_trace.h"
 #include "nvs_helpers.h"
 #include "partition_table_model.h"
 #include <cstring>
@@ -23,7 +24,7 @@ constexpr size_t kMaxLabelLen = 16;
 
 // One format string for every failure, so each call site only costs a short tag.
 bool fail(const char *what, int code) {
-    launcherConsolePrintf("BLE bonds: %s failed (%d)\n", what, code);
+    ML_TRACE("BLE bonds: %s failed (%d)\n", what, code);
     return false;
 }
 
@@ -142,7 +143,7 @@ bool launcherBleBondsSwitchTo(const char *label) {
     lnvs::Handle live_ns;
     if ((!live.empty() || hasStash) && !live_ns.open(kLiveNs, true)) return false;
 
-    launcherConsolePrintf(
+    ML_TRACE(
         "BLE bonds: %s(%u) -> %s\n", owner.isEmpty() ? "?" : owner.c_str(), (unsigned)live.size(), label
     );
 
@@ -179,7 +180,7 @@ bool launcherBleBondsSwitchTo(const char *label) {
     if (!store.commit()) ok = false;
     if (live_ns && !live_ns.commit()) ok = false;
 
-    if (!ok) launcherConsolePrintf("BLE bonds: switch incomplete, re-pairing may be needed\n");
+    if (!ok) ML_TRACE("BLE bonds: switch incomplete, re-pairing may be needed\n");
     return ok;
 }
 

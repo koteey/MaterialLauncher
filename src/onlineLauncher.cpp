@@ -66,7 +66,7 @@ bool wifiConnect(const String &ssid, int encryptation, bool isAP) {
                     ML_TRACE("wifiConnect: ssid->%s, pwd->%s\n", ssid.c_str(), pwd.c_str());
                     saveConfigs();
                 } else {
-                    launcherConsolePrintln("wifiConnect: failed to store new WiFi entry");
+                    launcherConsolePrintln("WiFi save failed");
                 }
             } else if (wrongPass) {
                 if (setWifiCredential(ssid, pwd)) {
@@ -981,6 +981,33 @@ void collectionAction(const String &file, int action) {
     }
 }
 
+#ifdef ML_E32R28T_BATTERY
+// This profile boots a temporary copy of the 1536 KiB test partition.
+// Check aligned contiguous space, not SD capacity or the sum of flash gaps.
+// stageLauncherUpdate must still revalidate the real table and downloaded image.
+static bool launcherOtaSpace() {
+    LauncherPartitionTable table;
+    if (!launcherPartitionReadCurrent(table)) {
+        resetGlobals();
+        displayError(ML_TEXT("Partition error", "Ошибка разметки"), true);
+        return false;
+    }
+    uint32_t largest = 0;
+    for (auto gap : launcherPartitionFreeRanges(table)) {
+        const uint32_t pad = (-gap.offset) & (LAUNCHER_APP_PARTITION_ALIGNMENT - 1);
+        if (gap.size > pad && gap.size - pad > largest) largest = gap.size - pad;
+    }
+    if (largest >= 0x180000) return true;
+    char msg[144];
+    snprintf(msg, sizeof(msg), ML_TEXT("ESP32 flash: %u KiB free block\nOTA needs 1536 KiB\nUpdate via USB",
+        "Блок во flash ESP32: %u КиБ\nДля OTA нужно 1536 КиБ\nОбнови по USB"), unsigned(largest / 1024));
+    resetGlobals();
+    displayError(msg, true);
+    resetGlobals();
+    return false;
+}
+#endif
+
 static bool openCollection(bool selfUpdate) {
     displayRedStripe(ML_TEXT("Loading catalog", "Загрузка каталога"));
     if (!launcherHttpGetToString(catalogUrl.c_str(), catalogIndex, 32769) || catalogIndex.length() > 32768) return false;
@@ -996,10 +1023,13 @@ static bool openCollection(bool selfUpdate) {
         if (n > version) { latest = e; version = n; }
     } while (e.next(catalogIndex, pos));
     if (!version) return false;
-    if (version <= 6) {
+    if (version <= 7) {
         displayMsg(ML_TEXT("No newer version", "Новых версий нет"));
         return true;
     }
+#ifdef ML_E32R28T_BATTERY
+    if (!launcherOtaSpace()) return true; // already explained on screen
+#endif
     bool confirmed = false;
     std::vector<Option> menu = {
         {ML_TEXT("Cancel", "Отмена"), []() {}},

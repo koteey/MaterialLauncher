@@ -1,3 +1,4 @@
+#include "material_trace.h"
 #include "display.h"
 #include "app_registry.h"
 #include "firmware_icon.h"
@@ -468,7 +469,7 @@ void displayRedStripe(const String &text, uint16_t fgcolor, uint16_t bgcolor, bo
     int _y = tft->getCursorY();
     uint16_t _color = tft->getTextColor();
     uint16_t _bgcolor = tft->getTextBgColor();
-    Serial.println(String("Display Red Stripe: ") + text);
+    ML_TRACE("Display Red Stripe: %s\n", text.c_str());
     // A stripe is put up to be read, so it restarts the idle clock. Long stages —
     // an HTTP connect, an erase, a retry backoff — otherwise pass without a single
     // wake, and the user ends up watching an unlit screen for the whole of one.
@@ -532,7 +533,7 @@ void displayRedStripe(const String &text, uint16_t fgcolor, uint16_t bgcolor, bo
 ***************************************************************************************/
 void displayError(String txt, bool waitKeyPress) {
     displayRedStripe(txt);
-    Serial.println("ERR: " + txt);
+    Serial.printf("ERR: %s\n", txt.c_str());
     if (!waitKeyPress) {
         const uint32_t tmp = launcherMillis() + 2000;
         while (launcherMillis() < tmp) {
@@ -1342,7 +1343,7 @@ void drawMainMenu(std::vector<MenuOptions> &opt, int index, bool forceFullRedraw
     tft->drawCentreString(opt[index].text, tftWidth / 2, tftHeight - (6 + LH * _fp), 1);
     if (fullRedraw) {
         tft->setTextSize(1);
-        tft->drawString(webUiRunning ? "ML v6 WEB" : (tftWidth < 300 ? "ML v6" : "Material Launcher v6"), 12 + RES, 12);
+        tft->drawString(webUiRunning ? "ML v7 WEB" : (tftWidth < 300 ? "ML v7" : "Material Launcher v7"), 12 + RES, 12);
         tft->setTextSize(maxIconTextSize);
         drawDeviceBorder();
         TouchFooter();

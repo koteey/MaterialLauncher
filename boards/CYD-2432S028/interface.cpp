@@ -1,3 +1,4 @@
+#include "material_trace.h"
 #include "hal/bright/bright.h"
 #include "idf/launcher_platform.h"
 #include "powerSave.h"
@@ -152,7 +153,7 @@ void _post_setup_gpio() {
     if (!touchOk) {
         launcherConsolePrintf("%s\n", String("Touch IC not Started").c_str());
         log_i("Touch IC not Started");
-    } else launcherConsolePrintf("%s\n", String("Touch IC Started").c_str());
+    } else ML_TRACE("Touch IC Started\n");
 }
 
 void _setBrightness(uint8_t brightval) { hal_bright_set(TFT_BL, brightval); }
@@ -186,7 +187,7 @@ void InputHandler(void) {
         LTouchPoint t;
         if (touched) {
             auto t = touch.getPointScaled();
-            launcherConsolePrintf("\nBEF: Touch Pressed on x=%d, y=%d, rot: %d", t.x, t.y, rotation);
+            ML_TRACE("\nBEF: Touch Pressed on x=%d, y=%d, rot: %d", t.x, t.y, rotation);
             d_tmp = launcherMillis();
 
             if (rotation == 3) {
@@ -203,7 +204,7 @@ void InputHandler(void) {
                 t.x = t.y;
                 t.y = (tftHeight + (_fm * LH + 4)) - tmp;
             }
-            launcherConsolePrintf("\nAFT: Touch Pressed on x=%d, y=%d, rot: %d\n", t.x, t.y, rotation);
+            ML_TRACE("\nAFT: Touch Pressed on x=%d, y=%d, rot: %d\n", t.x, t.y, rotation);
             if (!wakeUpScreen()) AnyKeyPress = true;
             else return;
 

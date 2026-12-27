@@ -585,10 +585,10 @@ bool ensureM5StackUiFlowNVSDefaults() {
 
     if (changed) {
         if (!handle.commit()) {
-            launcherConsolePrintln("ensureM5StackUiFlowNVSDefaults: commit failed");
+            launcherConsolePrintln("NVS defaults failed");
             return false;
         }
-        launcherConsolePrintln("ensureM5StackUiFlowNVSDefaults: default UiFlow keys created");
+        ML_TRACE("ensureM5StackUiFlowNVSDefaults: default UiFlow keys created\n");
     }
 
     return true;
@@ -1529,11 +1529,11 @@ bool saveIntoNVS() {
     if (!ok) {
         launcherConsolePrintln("Failed to store settings in NVS");
     } else {
-        launcherConsolePrintln("Settings stored in NVS successfully");
+        ML_TRACE("Settings stored in NVS successfully\n");
     }
 
     nvsHandle.commit();
-    if (!saveWifiIntoNVS()) { launcherConsolePrintln("saveIntoNVS: failed to store WiFi list"); }
+    if (!saveWifiIntoNVS()) { launcherConsolePrintln("WiFi save failed"); }
     return true;
 }
 
@@ -1682,7 +1682,7 @@ bool getWifiFromNVS(bool mergeExisting) {
     if (wifiList.isNull()) return false;
     if (!mergeExisting) wifiList.clear();
 
-    launcherConsolePrintln("NVS: Finding keys in NVS...");
+    ML_TRACE("NVS: Finding keys in NVS...\n");
     lnvs::Handle handle("l_wifi", false);
     if (!handle) return true; // nothing stored yet
 
@@ -1737,7 +1737,7 @@ void getConfigs() {
     }
 
     if (!SDM.exists(CONFIG_FILE)) {
-        launcherConsolePrintln("getConfigs: config.conf not found, creating with defaults");
+        ML_TRACE("getConfigs: config.conf not found, creating with defaults\n");
         defaultValues();
         saveConfigs();
         return;
@@ -1745,7 +1745,7 @@ void getConfigs() {
 
     File file = SDM.open(CONFIG_FILE, FILE_READ);
     if (!file) {
-        launcherConsolePrintln("getConfigs: failed to open config.conf, resetting to defaults");
+        launcherConsolePrintln("config.conf unreadable; defaults");
         defaultValues();
         saveConfigs();
         return;
@@ -1822,7 +1822,7 @@ void saveConfigs() {
         file.flush();
         file.close();
     } else {
-        launcherConsolePrintln("saveConfigs: failed to open config.conf for writing");
+        launcherConsolePrintln("config.conf write failed");
         sdcardMounted = false;
     }
 
@@ -1905,7 +1905,7 @@ bool loadTouchCalibration() {
     uint8_t rot;
 
     if (!getTouchCalibration(x0, x1, y0, y1, rot)) {
-        launcherConsolePrintln("loadTouchCalibration: Failed to load valid calibration data");
+        launcherConsolePrintln("Invalid touch calibration");
         return false;
     }
 

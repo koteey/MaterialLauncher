@@ -549,7 +549,7 @@ String humanReadableSize(uint64_t bytes) {
 }
 
 String listFiles(const String &folder) {
-    launcherConsolePrintln("Listing files stored on SD");
+    ML_TRACE("Listing files stored on SD\n");
 
     File root = SDM.open(folder);
     uploadFolder = folder;
@@ -1121,7 +1121,7 @@ bool streamMultipartUpload(httpd_req_t *req) {
 }
 
 esp_err_t pingHandler(httpd_req_t *req) {
-    launcherConsolePrintln("WebUI /ping");
+    ML_TRACE("WebUI /ping\n");
     sendText(req, "text/plain", "launcher-pong");
     return ESP_OK;
 }

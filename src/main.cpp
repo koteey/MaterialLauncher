@@ -1,3 +1,4 @@
+#include "material_trace.h"
 #include "ui_text.h"
 #include <globals.h>
 
@@ -394,7 +395,7 @@ void setup() {
         initDisplay();                                                     // Inicia o display
 
         if (launcherMillis() > (i + j * 500)) { // Serial message each ~500ms
-            launcherConsolePrintln("Press the button to enter the Launcher!");
+            ML_TRACE("Press the button to enter the Launcher!\n");
 #if defined(HEADLESS)
 #if LED > 0
             launcherGpioWrite(LED, j & 1 ? HIGH : LOW); // keeps on until exit

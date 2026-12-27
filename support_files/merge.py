@@ -40,7 +40,7 @@ app_bin  = build_dir / "firmware.bin"
 
 
 out_name = (
-    "MateralLauncherDev-v6.bin"
+    "MateralLauncherDev-v7.bin"
     if pioenv == "LCDWIKI-E32R28T"
     else ("MateralLauncherDev-v2.bin" if pioenv == "CYD-2432S028" else f"Launcher-{pioenv}.bin")
 )

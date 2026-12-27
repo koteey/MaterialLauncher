@@ -874,7 +874,7 @@ bool setupSdCard() {
         sdcardMounted = false;
         return false;
     } else {
-        launcherConsolePrintln("SDCARD mounted successfully");
+        ML_TRACE("SDCARD mounted successfully\n");
         sdcardMounted = true;
         return true;
     }
@@ -1513,7 +1513,8 @@ void stageLauncherUpdate(const String &path) {
     if (!file || !running || running->subtype != ESP_PARTITION_SUBTYPE_APP_TEST ||
         running->address != 0x10000 || file.size() <= 0x10000 ||
         file.size() - 0x10000 > running->size || !launcherPartitionReadCurrent(table)) {
-        displayError(ML_TEXT("Incompatible launcher", "Несовместимая разметка"));
+        resetGlobals();
+        displayError(ML_TEXT("Incompatible launcher", "Несовместимая разметка"), true);
         return;
     }
     const size_t size = file.size() - 0x10000;
@@ -1521,7 +1522,8 @@ void stageLauncherUpdate(const String &path) {
         !launcherPartitionCreateOtaApp(table, size, "ml_stage", &slot) ||
         !launcherPartitionValidate(table) ||
         slot.subtype != ESP_PARTITION_SUBTYPE_APP_OTA_0 + launcherPartitionCountOtaApps(table) - 1) {
-        displayError(ML_TEXT("No free OTA slot", "Нет места для обновления"));
+        resetGlobals();
+        displayError(ML_TEXT("OTA slot unavailable. Use USB", "Нет раздела OTA. Обнови по USB"), true);
         return;
     }
     prog_handler = 0;
@@ -1529,7 +1531,8 @@ void stageLauncherUpdate(const String &path) {
     if (!flashRawFromSd(file, 0x10000, size, slot, true) ||
         !launcherPartitionWriteGeneratedTable(table) ||
         !launcherPartitionSetOtaBoot(table, slot.subtype)) {
-        displayError(ML_TEXT("OTA staging failed", "Ошибка подготовки OTA"));
+        resetGlobals();
+        displayError(ML_TEXT("OTA staging failed", "Ошибка подготовки OTA"), true);
         return;
     }
     file.close();

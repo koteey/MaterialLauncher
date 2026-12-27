@@ -1,3 +1,4 @@
+#include "material_trace.h"
 #include "partition_table_model.h"
 
 #include "idf/launcher_platform.h"
@@ -421,7 +422,7 @@ bool launcherPartitionMigrateMovedData(
             return false;
         }
 
-        launcherConsolePrintf(
+        ML_TRACE(
             "Moving partition label=%s type=0x%02X subtype=0x%02X from=0x%08X to=0x%08X size=0x%08X\n",
             target.label,
             target.type,
